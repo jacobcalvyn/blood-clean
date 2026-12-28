@@ -8,6 +8,10 @@ test "format_bytes scales decimals accurately" {
     assert format_bytes(12_300_000) == "12.3 MB"
     assert format_bytes(2_450_000_000) == "2.45 GB"
     assert format_bytes(1_250_000_000_000) == "1.25 TB"
+    assert format_bytes_binary(34_359_738_368) == "32.0 GB"
+    assert format_duration_ms(420) == "420 ms"
+    assert format_duration_ms(25_451) == "25.5 s"
+    assert truncate_tail("Google Chrome Helper (Renderer)", 20) == "Google Chrome Helpe…"
 }
 
 test "format_helpers handle paths and durations" {
@@ -242,6 +246,8 @@ test "headless UI renders all 6 screens and confirm dialog without trapping" {
         let themes: Vec<bool> = [false, true]
         for dark in themes {
             state.dark_mode = dark
+            state.has_junk_scan = true
+            state.apps_filter = .All
             for st in stages {
                 state.tab = st.0
                 state.clutter_tab = st.1
@@ -257,7 +263,21 @@ test "headless UI renders all 6 screens and confirm dialog without trapping" {
                 assert r.is_open(ui.app.MAIN)
                 rendered += 1
             }
+
+            // Verify FirstUse empty state (single primary CTA) and ZeroFilter empty state (Reset Filter)
+            state.confirm = .None
+            state.tab = .Cleanup
+            state.has_junk_scan = false
+            r.wake_now()
+            assert r.next(mut state, shell_spec, draw_app, { mut _s, move _m, mut _c => () })
+            rendered += 1
+
+            state.tab = .Applications
+            state.apps_filter = .Intel
+            r.wake_now()
+            assert r.next(mut state, shell_spec, draw_app, { mut _s, move _m, mut _c => () })
+            rendered += 1
         }
-        assert rendered == 18
+        assert rendered == 22
     }
 }

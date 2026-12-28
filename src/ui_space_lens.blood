@@ -5,37 +5,34 @@ pub fn draw_space_lens(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     v.col("sl_root", ui.Box { w: .Fill, h: .Fill, gap: 0.0f32 }) { mut v =>
         v.col("sl_hdr", ui.Box {
             w: .Fill,
-            gap: 10.0f32,
-            pad: ui.Insets { left: 24.0f32, top: 16.0f32, right: 24.0f32, bottom: 12.0f32 },
+            gap: SP_3,
+            pad: ui.Insets { left: SP_6, top: SP_4, right: SP_6, bottom: SP_3 },
         }) { mut v =>
             v.row("top", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
-                v.col("titles", ui.Box { w: .Hug, gap: 2.0f32 }) { mut v =>
-                    let h = st_title(mut v, p, 18.0f32)
-                    let sub = st_mono(mut v, 11.5f32, p.ink_muted)
+                v.col("titles", ui.Box { w: .Hug, gap: SP_1 }) { mut v =>
+                    let h = st_title(mut v, p, FS_LG)
+                    let sub = st_mono(mut v, FS_SM, p.ink_muted)
                     v.text_box("h", "Space Lens", .Hug, .Hug, h)
                     let path_line = if s.has_space_scan {
-                        "${shorten_home(s.space.root_path, s.home)}  ·  ${format_bytes(s.space.total_bytes)}  ·  ${s.space.elapsed_ms} ms"
+                        "${shorten_home(s.space.root_path, s.home)}  ·  ${format_bytes(s.space.total_bytes)}  ·  ${format_duration_ms(s.space.elapsed_ms)}"
                     } else {
-                        "APFS block-level storage analyzer"
+                        "Visual storage breakdown by folder"
                     }
                     v.text_box("sub", path_line, .Hug, .Hug, sub)
                 }
-                v.row("acts", ui.Box { w: .Hug, gap: 8.0f32, align: .Center }) { mut v =>
+                v.row("acts", ui.Box { w: .Hug, gap: SP_2, align: .Center }) { mut v =>
                     if s.has_space_scan && s.space.root_path != "/" {
-                        let up_st = st_btn_secondary(mut v, p)
-                        v.button_box("up", "Parent Folder", .Hug, .Hug, up_st, Msg.SpaceGoUp)
+                        draw_button(mut v, "up", p, "Parent Folder", .Secondary, .Neutral, Msg.SpaceGoUp)
                     }
                     if s.is_scanning {
-                        let stop = st_btn_danger(mut v, p)
-                        v.button_box("stop", "Stop Scan", .Hug, .Hug, stop, Msg.CancelScan)
-                    } else {
-                        let scan = if s.has_space_scan { st_btn_secondary(mut v, p) } else { st_btn_primary(mut v, p) }
-                        v.button_box("scan", if s.has_space_scan { "Rescan" } else { "Analyze Home  ⌘R" }, .Hug, .Hug, scan, Msg.StartSpaceLens { preset: 0 })
+                        draw_button(mut v, "stop", p, "Stop Scan", .Secondary, .Danger, Msg.CancelScan)
+                    } else if s.has_space_scan {
+                        draw_button(mut v, "scan", p, "Rescan", .Secondary, .Neutral, Msg.StartSpaceLens { preset: 0 })
                     }
                 }
             }
 
-            v.row("presets", ui.Box { w: .Hug, gap: 4.0f32, align: .Center }) { mut v =>
+            v.row("presets", ui.Box { w: .Hug, gap: SP_1, align: .Center }) { mut v =>
                 draw_space_preset_tab(s, p, mut v, 0, "Home", s.home)
                 draw_space_preset_tab(s, p, mut v, 1, "Library", "${s.home}/Library")
                 draw_space_preset_tab(s, p, mut v, 2, "Downloads", "${s.home}/Downloads")
@@ -46,60 +43,89 @@ pub fn draw_space_lens(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         draw_h_rule(mut v, "sl_hdr_rule", p)
 
         if !s.has_space_scan {
-            v.col("sl_empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 12.0f32 }) { mut v =>
-                if s.is_scanning {
-                    let h = st_heading(mut v, p, 14.5f32)
+            if s.is_scanning {
+                v.col("sl_scan", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: SP_3 }) { mut v =>
+                    let h = st_heading(mut v, p, FS_MD)
                     v.text_box("h", s.scan_label, .Hug, .Hug, h)
                     draw_slim_bar(mut v, "p", p, s.scan_progress, 280.0f32, p.accent)
-                } else {
-                    draw_sf_symbol(mut v, "ic", "internaldrive", 36.0f32, 28.0f32, p.ink_muted)
-                    let h = st_title(mut v, p, 16.0f32)
-                    let m = st_muted(mut v, p, 12.5f32)
-                    v.text_box("h", "Map real APFS disk usage by folder", .Hug, .Hug, h)
-                    v.text_box("m", "Measures allocated disk blocks via lstat without following symlinks.", .Hug, .Hug, m)
-                    let btn = st_btn_primary(mut v, p)
-                    v.button_box("go", "Analyze Home (~)", .Hug, .Hug, btn, Msg.StartSpaceLens { preset: 0 })
                 }
+            } else {
+                draw_empty_state_cta(
+                    mut v,
+                    "sl_empty",
+                    p,
+                    .FirstUse,
+                    EmptyCopy {
+                        symbol: "internaldrive",
+                        title: "See which folders use the most storage",
+                        detail: "Measures actual disk usage per folder safely without following symbolic links.",
+                    },
+                    "Analyze Home  ⌘R",
+                    .Primary,
+                    Msg.StartSpaceLens { preset: 0 },
+                )
             }
+            return
+        }
+
+        if s.space.entries.is_empty() {
+            draw_empty_state_cta(
+                mut v,
+                "sl_empty_dir",
+                p,
+                .AllClear,
+                EmptyCopy {
+                    symbol: "folder",
+                    title: "This folder is empty",
+                    detail: "No readable files or subfolders were found inside ${shorten_home(s.space.root_path, s.home)}.",
+                },
+                "Parent Folder",
+                .Secondary,
+                Msg.SpaceGoUp,
+            )
             return
         }
 
         v.row("sl_split", ui.Box { w: .Fill, h: .Fill, gap: 0.0f32 }) { mut v =>
             v.col("sl_sunburst_pane", ui.Box {
-                w: .Fixed { pt: 340.0f32 },
+                w: .Fixed { pt: 344.0f32 },
                 h: .Fill,
-                gap: 12.0f32,
+                gap: SP_3,
                 align: .Center,
-                pad: ui.Insets.all(20.0f32),
+                pad: ui.Insets.all(SP_4),
             }) { mut v =>
+                // Cap ring to 4 named Okabe-Ito categories + 1 neutral "Other" aggregate slice
                 let slice_shares: Vec<f32> = []
                 let slice_colors: Vec<ui.Color> = []
-                let max_slices = if s.space.entries.len() < 10 { s.space.entries.len() } else { 10 }
-                for i in 0..max_slices {
+                let named_n = if s.space.entries.len() < 4 { s.space.entries.len() } else { 4 }
+                let named_pct: f64 = 0.0
+                let named_bytes: u64 = 0
+                for i in 0..named_n {
                     slice_shares.push((s.space.entries[i].share_pct / 100.0).to_f32())
                     slice_colors.push(chart_color(p, i.to_u32()))
+                    named_pct += s.space.entries[i].share_pct
+                    named_bytes += s.space.entries[i].size_bytes
+                }
+                let has_other = s.space.entries.len() > 4
+                let other_bytes = if s.space.total_bytes > named_bytes { s.space.total_bytes - named_bytes } else { 0 }
+                let other_pct = if 100.0 > named_pct { 100.0 - named_pct } else { 0.0 }
+                if has_other && other_pct > 0.5 {
+                    slice_shares.push((other_pct / 100.0).to_f32())
+                    slice_colors.push(p.chart_slate)
                 }
                 let sel_opt = s.selected_space_idx
-                let c_hair = p.hairline
                 let c_track = p.track
 
-                v.stack("sunburst_stage", ui.Box { w: .Fixed { pt: 264.0f32 }, h: .Fixed { pt: 264.0f32 } }) { mut v =>
-                    v.canvas_static("sunburst_cv", ui.Size { w: 264.0f32, h: 264.0f32 }) { mut ctx =>
-                        let c = ui.canvas.Pt.new(132.0f32, 132.0f32)
+                v.stack("sunburst_stage", ui.Box { w: .Fixed { pt: 248.0f32 }, h: .Fixed { pt: 248.0f32 } }) { mut v =>
+                    v.canvas_static("sunburst_cv", ui.Size { w: 248.0f32, h: 248.0f32 }) { mut ctx =>
+                        let c = ui.canvas.Pt.new(124.0f32, 124.0f32)
                         let pi2: f32 = 6.2831853f32
                         let gap_rad: f32 = 0.028f32
 
-                        ctx.ring(c, 118.0f32, 0.0f32, pi2, 1.0f32, ui.canvas.StrokeStyle {
-                            width: 1.0f32,
-                            ink: c_hair,
-                        })
+                        // Clean full-width donut track (no floating outer/inner wireframe rings)
                         ctx.ring(c, 86.0f32, 0.0f32, pi2, 1.0f32, ui.canvas.StrokeStyle {
                             width: 30.0f32,
                             ink: c_track,
-                        })
-                        ctx.ring(c, 64.0f32, 0.0f32, pi2, 1.0f32, ui.canvas.StrokeStyle {
-                            width: 1.0f32,
-                            ink: c_hair,
                         })
 
                         let cursor: f32 = -1.5707963f32
@@ -109,31 +135,31 @@ pub fn draw_space_lens(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                             if span <= 0.015f32 { continue }
                             let draw_span = if span > gap_rad * 2.0f32 { span - gap_rad } else { span * 0.85f32 }
                             let is_sel = match sel_opt {
-                                .Some(si) => si == i
+                                .Some(si) => if i < 4 { si == i } else { si >= 4 }
                                 .None => false
                             }
                             let col = slice_colors[i]
-                            let r = if is_sel { 91.0f32 } else { 86.0f32 }
-                            let w = if is_sel { 36.0f32 } else { 30.0f32 }
+                            let r = if is_sel { 90.0f32 } else { 86.0f32 }
+                            let w = if is_sel { 34.0f32 } else { 30.0f32 }
                             ctx.arc(c, r, cursor, cursor + draw_span, ui.canvas.StrokeStyle {
                                 width: w,
-                                ink: if is_sel { col } else { col.with_alpha(0.90f32) },
+                                ink: col,
                             })
                             cursor = cursor + span
                         }
                     }
 
-                    v.col("sun_center", ui.Box { w: .Fill, h: .Fill, gap: 2.0f32, align: .Center, justify: .Center }) { mut v =>
+                    v.col("sun_center", ui.Box { w: .Fill, h: .Fill, gap: SP_1, align: .Center, justify: .Center }) { mut v =>
                         let center_val = match s.selected_space_idx {
                             .Some(si) => if si < s.space.entries.len() { format_bytes(s.space.entries[si].size_bytes) } else { format_bytes(s.space.total_bytes) }
                             .None => format_bytes(s.space.total_bytes)
                         }
                         let center_lbl = match s.selected_space_idx {
-                            .Some(si) => if si < s.space.entries.len() { truncate_middle(s.space.entries[si].name, 16) } else { "TOTAL" }
-                            .None => "TOTAL SIZE"
+                            .Some(si) => if si < s.space.entries.len() { truncate_middle(s.space.entries[si].name, 16) } else { "Total size" }
+                            .None => "Total size"
                         }
-                        let v_st = st_mono(mut v, 17.5f32, p.ink_primary)
-                        let l_st = st_muted(mut v, p, 10.5f32)
+                        let v_st = st_mono(mut v, FS_LG, p.ink_primary)
+                        let l_st = st_muted(mut v, p, FS_XS)
                         v.text_box("sv", center_val, .Hug, .Hug, v_st)
                         v.text_box("sl", center_lbl, .Hug, .Hug, l_st)
                     }
@@ -142,25 +168,41 @@ pub fn draw_space_lens(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 draw_h_rule(mut v, "sun_rule", p)
 
                 v.scroll("leg_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                    v.col("leg_rows", ui.Box { w: .Fill, gap: 2.0f32 }) { mut v =>
-                        let show_n = if s.space.entries.len() < 10 { s.space.entries.len() } else { 10 }
-                        for i in 0..show_n {
+                    v.col("leg_rows", ui.Box { w: .Fill, gap: SP_1 }) { mut v =>
+                        v.row("leg_hdr", ui.Box { w: .Fill, pad: ui.Insets.xy(SP_2, SP_1) }) { mut v =>
+                            let ch = st_col_header(mut v, p)
+                            v.text("lh", "Largest folders", ch)
+                        }
+                        for i in 0..named_n {
                             let ent = s.space.entries[i]
                             let is_sel = match s.selected_space_idx {
                                 .Some(si) => si == i
                                 .None => false
                             }
                             let r_st = st_table_row(mut v, p, is_sel)
-                            v.row("leg_$i", ui.Box { w: .Fill, gap: 8.0f32, align: .Center, pad: ui.Insets.xy(8.0f32, 5.0f32), style: r_st }) { mut v =>
+                            v.row("leg_$i", ui.Box { w: .Fill, gap: SP_2, align: .Center, pad: ui.Insets.xy(SP_2, SP_2), style: r_st }) { mut v =>
                                 v.on_click(Msg.SelectSpaceEntry { idx: i })
                                 let sw = v.style(ui.Style { bg: .Some(chart_color(p, i.to_u32())), radius: 2.0f32, corners: .Rounded })
-                                v.rect("sw", ui.Box { w: .Fixed { pt: 8.0f32 }, h: .Fixed { pt: 8.0f32 }, style: sw })
-                                let n_st = st_body(mut v, p, 11.5f32)
-                                let p_st = st_mono_right(mut v, 11.0f32, p.ink_muted)
-                                let sz_st = st_mono_right(mut v, 11.5f32, p.ink_primary)
+                                v.rect("sw", ui.Box { w: .Fixed { pt: SP_2 }, h: .Fixed { pt: SP_2 }, style: sw })
+                                let n_st = st_heading(mut v, p, FS_SM)
+                                let p_st = st_mono_right(mut v, FS_XS, p.ink_muted)
+                                let sz_st = st_mono_right(mut v, FS_SM, p.ink_primary)
                                 v.text_box("n", truncate_middle(ent.name, 18), .Fill, .Hug, n_st)
                                 v.text_box("p", format_pct(ent.share_pct), .Fixed { pt: 44.0f32 }, .Hug, p_st)
                                 v.text_box("sz", format_bytes(ent.size_bytes), .Fixed { pt: 64.0f32 }, .Hug, sz_st)
+                            }
+                        }
+                        if has_other && other_bytes > 0 {
+                            let rem = s.space.entries.len() - 4
+                            v.row("leg_other", ui.Box { w: .Fill, gap: SP_2, align: .Center, pad: ui.Insets.xy(SP_2, SP_2) }) { mut v =>
+                                let sw = v.style(ui.Style { bg: .Some(p.chart_slate), radius: 2.0f32, corners: .Rounded })
+                                v.rect("sw", ui.Box { w: .Fixed { pt: SP_2 }, h: .Fixed { pt: SP_2 }, style: sw })
+                                let n_st = st_body(mut v, p, FS_SM)
+                                let p_st = st_mono_right(mut v, FS_XS, p.ink_muted)
+                                let sz_st = st_mono_right(mut v, FS_SM, p.ink_secondary)
+                                v.text_box("n", "Other (${format_item_count(rem)})", .Fill, .Hug, n_st)
+                                v.text_box("p", format_pct(other_pct), .Fixed { pt: 44.0f32 }, .Hug, p_st)
+                                v.text_box("sz", format_bytes(other_bytes), .Fixed { pt: 64.0f32 }, .Hug, sz_st)
                             }
                         }
                     }
@@ -171,18 +213,25 @@ pub fn draw_space_lens(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
             let tbl_bg = v.style(ui.Style { bg: .Some(p.panel) })
             v.col("sl_table", ui.Box { w: .Fill, h: .Fill, gap: 0.0f32, style: tbl_bg }) { mut v =>
-                v.row("col_hdr", ui.Box { w: .Fill, gap: 10.0f32, align: .Center, pad: ui.Insets.xy(20.0f32, 10.0f32) }) { mut v =>
+                // Header padding (24pt) matches row container (16pt) + row inner pad (8pt) = exact 0px column alignment
+                v.row("col_hdr", ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_6, SP_3) }) { mut v =>
                     let ch = st_col_header(mut v, p)
                     let chr = st_col_header_right(mut v, p)
-                    v.text_box("c1", "NAME", .Fill, .Hug, ch)
-                    v.text_box("c2", "SHARE", .Fixed { pt: 84.0f32 }, .Hug, ch)
-                    v.text_box("c3", "SIZE", .Fixed { pt: 76.0f32 }, .Hug, chr)
-                    v.text_box("c4", "ACTIONS", .Fixed { pt: 152.0f32 }, .Hug, chr)
+                    v.text_box("c1", "Name", .Fill, .Hug, ch)
+                    v.text_box("c2", "Share", .Fixed { pt: 80.0f32 }, .Hug, ch)
+                    v.text_box("c3", "Size", .Fixed { pt: 76.0f32 }, .Hug, chr)
+                    v.text_box("c4", "Actions", .Fixed { pt: 168.0f32 }, .Hug, ch)
                 }
                 draw_h_rule(mut v, "sl_col_rule", p)
 
+                // Relative scaling to top entry so small folders remain clearly visible in Share bars
+                let max_share = if !s.space.entries.is_empty() && s.space.entries[0].share_pct > 0.0 {
+                    s.space.entries[0].share_pct
+                } else {
+                    100.0
+                }
                 v.scroll("sl_rows_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                    v.col("sl_rows", ui.Box { w: .Fill, gap: 0.0f32, pad: ui.Insets.xy(12.0f32, 4.0f32) }) { mut v =>
+                    v.col("sl_rows", ui.Box { w: .Fill, gap: 0.0f32, pad: ui.Insets.xy(SP_4, SP_1) }) { mut v =>
                         for ei in 0..s.space.entries.len() {
                             let ent = s.space.entries[ei]
                             let is_sel = match s.selected_space_idx {
@@ -191,28 +240,26 @@ pub fn draw_space_lens(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                             }
                             let acc = chart_color(p, ei.to_u32())
                             let r_st = st_table_row(mut v, p, is_sel)
-                            v.row("se_$ei", ui.Box { w: .Fill, gap: 10.0f32, align: .Center, pad: ui.Insets.xy(8.0f32, 7.0f32), style: r_st }) { mut v =>
+                            v.row("se_$ei", ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_2, SP_2), style: r_st }) { mut v =>
                                 v.on_click(Msg.SelectSpaceEntry { idx: ei })
                                 draw_macos_file_icon(mut v, "ic", ent.path, 20.0f32)
-                                v.col("info", ui.Box { w: .Fill, gap: 1.0f32 }) { mut v =>
-                                    let n = st_heading(mut v, p, 12.5f32)
-                                    let m = st_muted(mut v, p, 10.5f32)
-                                    v.text("n", truncate_middle(ent.name, 34), n)
-                                    v.text("m", "${format_count(ent.file_count)} items · ${format_pct(ent.share_pct)}", m)
+                                v.col("info", ui.Box { w: .Fill, gap: 2.0f32 }) { mut v =>
+                                    let n = st_heading(mut v, p, FS_BASE)
+                                    let m = st_muted(mut v, p, FS_XS)
+                                    v.text("n", truncate_tail(ent.name, 34), n)
+                                    v.text("m", "${format_item_count(ent.file_count)} · ${format_pct(ent.share_pct)}", m)
                                 }
-                                draw_slim_bar(mut v, "bar", p, (ent.share_pct / 100.0).to_f32(), 84.0f32, acc)
-                                let sz = st_mono_right(mut v, 12.0f32, p.ink_primary)
+                                let rel_bar = (ent.share_pct / max_share).to_f32()
+                                draw_slim_bar(mut v, "bar", p, rel_bar, 80.0f32, acc)
+                                let sz = st_mono_right(mut v, FS_SM, p.ink_primary)
                                 v.text_box("sz", format_bytes(ent.size_bytes), .Fixed { pt: 76.0f32 }, .Hug, sz)
 
-                                v.row("acts", ui.Box { w: .Fixed { pt: 152.0f32 }, gap: 2.0f32, justify: .End, align: .Center }) { mut v =>
+                                v.row("acts", ui.Box { w: .Fixed { pt: 168.0f32 }, gap: SP_1, justify: .End, align: .Center }) { mut v =>
                                     if ent.is_dir {
-                                        let open = st_btn_ghost(mut v, p)
-                                        v.button_box("open", "Open", .Hug, .Hug, open, Msg.SpaceDrillInto { idx: ei })
+                                        draw_button(mut v, "open", p, "Open", .Ghost, .Neutral, Msg.SpaceDrillInto { idx: ei })
                                     }
-                                    let rev = st_btn_ghost(mut v, p)
-                                    v.button_box("rev", "Reveal", .Hug, .Hug, rev, Msg.RevealSpaceEntry { idx: ei })
-                                    let tr = st_btn_danger_ghost(mut v, p)
-                                    v.button_box("tr", "Trash", .Hug, .Hug, tr, Msg.RequestConfirm { action: .TrashSpaceEntry { idx: ei } })
+                                    draw_button(mut v, "rev", p, "Reveal", .Ghost, .Neutral, Msg.RevealSpaceEntry { idx: ei })
+                                    draw_button(mut v, "tr", p, "Trash", .Ghost, .Danger, Msg.RequestConfirm { action: .TrashSpaceEntry { idx: ei } })
                                 }
                             }
                             draw_h_rule_subtle(mut v, "sr_$ei", p)

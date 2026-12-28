@@ -577,9 +577,12 @@ int32_t bc_list_processes(uint8_t *out_buf, size_t out_cap, uint32_t max_items) 
 
         proc_name(pid, row->name, (uint32_t)sizeof(row->name));
         proc_pidpath(pid, row->path, (uint32_t)sizeof(row->path));
-        if (row->name[0] == '\0' && row->path[0] != '\0') {
+        if (row->path[0] != '\0') {
             const char *slash = strrchr(row->path, '/');
-            snprintf(row->name, sizeof(row->name), "%s", slash ? slash + 1 : row->path);
+            const char *base = slash ? slash + 1 : row->path;
+            if (base[0] != '\0') {
+                snprintf(row->name, sizeof(row->name), "%s", base);
+            }
         }
         if (row->name[0] == '\0') {
             snprintf(row->name, sizeof(row->name), "pid-%d", (int)pid);

@@ -6,7 +6,12 @@ pub const MB: u64 = 1_000_000
 pub const GB: u64 = 1_000_000_000
 pub const TB: u64 = 1_000_000_000_000
 
-/// Formats a byte count using macOS Finder decimal units (KB, MB, GB, TB).
+pub const KIB: u64 = 1_024
+pub const MIB: u64 = 1_048_576
+pub const GIB: u64 = 1_073_741_824
+pub const TIB: u64 = 1_099_511_627_776
+
+/// Formats a byte count using macOS Finder decimal units (KB, MB, GB, TB) for storage.
 pub fn format_bytes(bytes: u64) -> str {
     if bytes >= TB {
         format_scaled(bytes, TB, "TB")
@@ -18,6 +23,33 @@ pub fn format_bytes(bytes: u64) -> str {
         format_scaled(bytes, KB, "KB")
     } else {
         "$bytes B"
+    }
+}
+
+/// Formats physical memory / process RSS using macOS Activity Monitor binary units (1024-based, labeled GB/MB).
+pub fn format_bytes_binary(bytes: u64) -> str {
+    if bytes >= TIB {
+        format_scaled(bytes, TIB, "TB")
+    } else if bytes >= GIB {
+        format_scaled(bytes, GIB, "GB")
+    } else if bytes >= MIB {
+        format_scaled(bytes, MIB, "MB")
+    } else if bytes >= KIB {
+        format_scaled(bytes, KIB, "KB")
+    } else {
+        "$bytes B"
+    }
+}
+
+/// Formats elapsed scan durations into compact human-readable ms or seconds.
+pub fn format_duration_ms(ms: u64) -> str {
+    if ms < 1_000 {
+        "$ms ms"
+    } else {
+        let tenths = (ms + 50) / 100
+        let whole = tenths / 10
+        let frac = tenths % 10
+        "$whole.$frac s"
     }
 }
 
@@ -95,18 +127,28 @@ pub fn shorten_home(path: str, home: str) -> str {
     }
 }
 
-/// Truncates long text in the middle when displaying paths in narrow columns.
+/// Truncates long text at the tail with an ellipsis for process and item names.
+pub fn truncate_tail(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes || max_bytes < 4 {
+        return s.clone()
+    }
+    let keep = s.floor_char_boundary(max_bytes - 1)
+    let head: view str = s[0..keep]
+    "$head…"
+}
+
+/// Truncates long text in the middle using a true typographic ellipsis (`…`).
 pub fn truncate_middle(s: str, max_bytes: u64) -> str {
     if s.len() <= max_bytes || max_bytes < 10 {
         return s.clone()
     }
-    let keep = (max_bytes - 3) / 2
+    let keep = (max_bytes - 1) / 2
     let left_end = s.floor_char_boundary(keep)
     let right_start_raw = s.len() - keep
     let right_start = floor_or_next_boundary(s, right_start_raw)
     let left: view str = s[0..left_end]
     let right: view str = s[right_start..]
-    "$left...$right"
+    "$left…$right"
 }
 
 priv fn floor_or_next_boundary(s: str, raw: u64) -> u64 {

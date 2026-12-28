@@ -7,16 +7,15 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             w: .Fill,
             justify: .SpaceBetween,
             align: .Center,
-            pad: ui.Insets { left: 24.0f32, top: 16.0f32, right: 24.0f32, bottom: 14.0f32 },
+            pad: ui.Insets.xy(SP_6, SP_4),
         }) { mut v =>
-            v.col("titles", ui.Box { w: .Hug, gap: 2.0f32 }) { mut v =>
-                let h = st_title(mut v, p, 18.0f32)
-                let sub = st_muted(mut v, p, 11.5f32)
+            v.col("titles", ui.Box { w: .Hug, gap: SP_1 }) { mut v =>
+                let h = st_title(mut v, p, FS_LG)
+                let sub = st_muted(mut v, p, FS_SM)
                 v.text_box("h", "Performance & Maintenance", .Hug, .Hug, h)
-                v.text_box("sub", "Live Mach/IOKit telemetry · libproc resident memory · user-scoped maintenance tasks", .Hug, .Hug, sub)
+                v.text_box("sub", "Live memory, CPU, storage, startup items & safe macOS maintenance tools", .Hug, .Hug, sub)
             }
-            let ref_st = st_btn_secondary(mut v, p)
-            v.button_box("ref", "Refresh  ⌘R", .Hug, .Hug, ref_st, Msg.RefreshPerformance)
+            draw_button(mut v, "ref", p, "Refresh  ⌘R", .Secondary, .Neutral, Msg.RefreshPerformance)
         }
         draw_h_rule(mut v, "p_hdr_rule", p)
 
@@ -40,63 +39,63 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
         let strip_st = v.style(ui.Style { bg: .Some(p.panel) })
         v.row("telemetry_strip", ui.Box { w: .Fill, gap: 0.0f32, style: strip_st }) { mut v =>
-            v.col("t_mem", ui.Box { w: .Fill, gap: 6.0f32, pad: ui.Insets.xy(18.0f32, 14.0f32) }) { mut v =>
+            v.col("t_mem", ui.Box { w: .Fill, gap: SP_2, pad: ui.Insets.all(SP_4) }) { mut v =>
                 v.row("h", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
                     let l = st_col_header(mut v, p)
-                    let pct = st_mono(mut v, 11.0f32, p.ink_secondary)
-                    v.text_box("l", "MEMORY", .Hug, .Hug, l)
+                    let pct = st_mono(mut v, FS_XS, p.ink_secondary)
+                    v.text_box("l", "Memory", .Hug, .Hug, l)
                     v.text_box("p", format_pct(mem_ratio.to_f64() * 100.0), .Hug, .Hug, pct)
                 }
-                let big = st_mono(mut v, 17.0f32, p.ink_primary)
-                v.text("v", "${format_bytes(mem_used)} / ${format_bytes(mem_total)}", big)
+                let big = st_mono(mut v, FS_LG, p.ink_primary)
+                v.text("v", "${format_bytes_binary(mem_used)} / ${format_bytes_binary(mem_total)}", big)
                 let col = if mem_ratio > 0.85f32 { p.danger } else if mem_ratio > 0.72f32 { p.warn } else { p.accent }
-                draw_slim_bar(mut v, "mb", p, mem_ratio, 150.0f32, col)
-                let det = st_muted(mut v, p, 10.5f32)
-                v.text("d", "Wired ${format_bytes(mem_wired)} · Comp ${format_bytes(mem_compressed)}", det)
+                draw_slim_bar(mut v, "mb", p, mem_ratio, 152.0f32, col)
+                let det = st_muted(mut v, p, FS_XS)
+                v.text("d", "Wired ${format_bytes_binary(mem_wired)} · Comp ${format_bytes_binary(mem_compressed)}", det)
             }
             draw_v_rule(mut v, "tv1", p)
 
-            v.col("t_cpu", ui.Box { w: .Fill, gap: 6.0f32, pad: ui.Insets.xy(18.0f32, 14.0f32) }) { mut v =>
+            v.col("t_cpu", ui.Box { w: .Fill, gap: SP_2, pad: ui.Insets.all(SP_4) }) { mut v =>
                 v.row("h", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
                     let l = st_col_header(mut v, p)
-                    let pct = st_mono(mut v, 11.0f32, p.ink_secondary)
+                    let pct = st_mono(mut v, FS_XS, p.ink_secondary)
                     v.text_box("l", "CPU", .Hug, .Hug, l)
                     v.text_box("p", "$cpu_cores cores", .Hug, .Hug, pct)
                 }
-                let big = st_mono(mut v, 17.0f32, p.ink_primary)
+                let big = st_mono(mut v, FS_LG, p.ink_primary)
                 v.text("v", format_pct(cpu_pct), big)
                 let col = if cpu_ratio > 0.82f32 { p.danger } else { p.teal }
-                draw_slim_bar(mut v, "cb", p, cpu_ratio, 150.0f32, col)
-                let det = st_muted(mut v, p, 10.5f32)
+                draw_slim_bar(mut v, "cb", p, cpu_ratio, 152.0f32, col)
+                let det = st_muted(mut v, p, FS_XS)
                 v.text("d", "User ${format_pct(cpu_user_pct)} · Sys ${format_pct(cpu_sys_pct)}", det)
             }
             draw_v_rule(mut v, "tv2", p)
 
-            v.col("t_disk", ui.Box { w: .Fill, gap: 6.0f32, pad: ui.Insets.xy(18.0f32, 14.0f32) }) { mut v =>
+            v.col("t_disk", ui.Box { w: .Fill, gap: SP_2, pad: ui.Insets.all(SP_4) }) { mut v =>
                 v.row("h", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
                     let l = st_col_header(mut v, p)
-                    let pct = st_mono(mut v, 11.0f32, p.ink_secondary)
-                    v.text_box("l", "STORAGE", .Hug, .Hug, l)
+                    let pct = st_mono(mut v, FS_XS, p.ink_secondary)
+                    v.text_box("l", "Storage", .Hug, .Hug, l)
                     v.text_box("p", "${format_bytes(d.free_bytes)} free", .Hug, .Hug, pct)
                 }
-                let big = st_mono(mut v, 17.0f32, p.ink_primary)
+                let big = st_mono(mut v, FS_LG, p.ink_primary)
                 v.text("v", "${format_bytes(d.used_bytes)}", big)
                 let col = if disk_ratio > 0.90f32 { p.danger } else if disk_ratio > 0.78f32 { p.warn } else { p.ok }
-                draw_slim_bar(mut v, "db", p, disk_ratio, 150.0f32, col)
-                let det = st_muted(mut v, p, 10.5f32)
+                draw_slim_bar(mut v, "db", p, disk_ratio, 152.0f32, col)
+                let det = st_muted(mut v, p, FS_XS)
                 v.text("d", "Purgeable ${format_bytes(d.purgeable_bytes)}", det)
             }
             draw_v_rule(mut v, "tv3", p)
 
-            v.col("t_sys", ui.Box { w: .Fill, gap: 6.0f32, pad: ui.Insets.xy(18.0f32, 14.0f32) }) { mut v =>
+            v.col("t_sys", ui.Box { w: .Fill, gap: SP_2, pad: ui.Insets.all(SP_4) }) { mut v =>
                 v.row("h", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
                     let l = st_col_header(mut v, p)
                     let th_col = if thermal_state == 0u32 { p.ok } else { p.warn }
-                    let pct = st_mono(mut v, 11.0f32, th_col)
-                    v.text_box("l", "THERMAL", .Hug, .Hug, l)
+                    let pct = st_mono(mut v, FS_XS, th_col)
+                    v.text_box("l", "Thermal", .Hug, .Hug, l)
                     v.text_box("p", thermal_state_label(thermal_state), .Hug, .Hug, pct)
                 }
-                let big = st_mono(mut v, 17.0f32, p.ink_primary)
+                let big = st_mono(mut v, FS_LG, p.ink_primary)
                 let bat_txt = if battery_pct >= 0 {
                     let chg = if battery_charging == 1 { " AC" } else { "" }
                     "$battery_pct%$chg"
@@ -104,7 +103,7 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     "AC Power"
                 }
                 v.text("v", bat_txt, big)
-                let det = st_muted(mut v, p, 10.5f32)
+                let det = st_muted(mut v, p, FS_XS)
                 v.text("d", "Uptime ${format_uptime(uptime_secs)}", det)
             }
         }
@@ -112,11 +111,11 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
         if s.last_maintenance is .Some(res) {
             let tint = if res.ok { p.ok } else { p.danger }
-            let bar_st = v.style(ui.Style { bg: .Some(tint.with_alpha(0.11f32)), pad: ui.Insets.xy(24.0f32, 8.0f32) })
-            v.row("maint_strip", ui.Box { w: .Fill, gap: 10.0f32, align: .Center, style: bar_st }) { mut v =>
-                draw_inline_tag(mut v, "mt", p, if res.ok { "DONE" } else { "ERROR" }, tint)
-                let h = st_heading(mut v, p, 12.0f32)
-                let d_st = st_body(mut v, p, 12.0f32)
+            let bar_st = v.style(ui.Style { bg: .Some(tint.with_alpha(0.11f32)), pad: ui.Insets.xy(SP_6, SP_2) })
+            v.row("maint_strip", ui.Box { w: .Fill, gap: SP_3, align: .Center, style: bar_st }) { mut v =>
+                draw_inline_tag(mut v, "mt", p, if res.ok { "Done" } else { "Error" }, tint)
+                let h = st_heading(mut v, p, FS_SM)
+                let d_st = st_body(mut v, p, FS_SM)
                 v.text_box("n", res.task_name, .Hug, .Hug, h)
                 v.text_box("det", res.detail, .Fill, .Hug, d_st)
             }
@@ -127,12 +126,12 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             let left_bg = v.style(ui.Style { bg: .Some(p.panel) })
             v.scroll("perf_left_scroll", ui.Box { w: .Fill, h: .Fill, style: left_bg }) { mut v =>
                 v.col("perf_left", ui.Box { w: .Fill, gap: 0.0f32 }) { mut v =>
-                    v.row("proc_hdr", ui.Box { w: .Fill, gap: 10.0f32, align: .Center, pad: ui.Insets.xy(22.0f32, 10.0f32) }) { mut v =>
+                    v.row("proc_hdr", ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_6, SP_3) }) { mut v =>
                         let ch = st_col_header(mut v, p)
                         let chr = st_col_header_right(mut v, p)
-                        v.text_box("c1", "TOP MEMORY PROCESSES", .Fill, .Hug, ch)
-                        v.text_box("c2", "PID", .Fixed { pt: 54.0f32 }, .Hug, chr)
-                        v.text_box("c3", "THREADS", .Fixed { pt: 56.0f32 }, .Hug, chr)
+                        v.text_box("c1", "Top memory processes", .Fill, .Hug, ch)
+                        v.text_box("c2", "PID", .Fixed { pt: 56.0f32 }, .Hug, chr)
+                        v.text_box("c3", "Threads", .Fixed { pt: 60.0f32 }, .Hug, chr)
                         v.text_box("c4", "RSS", .Fixed { pt: 76.0f32 }, .Hug, chr)
                     }
                     draw_h_rule_subtle(mut v, "ph_r", p)
@@ -141,51 +140,56 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     for pi in 0..show_p {
                         let pr = s.perf.processes[pi]
                         let r_st = st_table_row(mut v, p, false)
-                        v.row("pr_$pi", ui.Box { w: .Fill, gap: 10.0f32, align: .Center, pad: ui.Insets.xy(22.0f32, 6.0f32), style: r_st }) { mut v =>
-                            let n = st_heading(mut v, p, 12.0f32)
-                            let pid = st_mono_right(mut v, 11.0f32, p.ink_muted)
-                            let th = st_mono_right(mut v, 11.0f32, p.ink_muted)
-                            let rss = st_mono_right(mut v, 12.0f32, p.ink_primary)
-                            v.text_box("n", truncate_middle(pr.name, 28), .Fill, .Hug, n)
-                            v.text_box("pid", "${pr.pid}", .Fixed { pt: 54.0f32 }, .Hug, pid)
-                            v.text_box("th", "${pr.threads}", .Fixed { pt: 56.0f32 }, .Hug, th)
-                            v.text_box("rss", format_bytes(pr.rss_bytes), .Fixed { pt: 76.0f32 }, .Hug, rss)
+                        v.row("pr_$pi", ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_6, SP_2), style: r_st }) { mut v =>
+                            let n = st_heading(mut v, p, FS_SM)
+                            let pid = st_mono_right(mut v, FS_XS, p.ink_muted)
+                            let th = st_mono_right(mut v, FS_XS, p.ink_muted)
+                            let rss = st_mono_right(mut v, FS_SM, p.ink_primary)
+                            v.text_box("n", truncate_tail(pr.name, 52), .Fill, .Hug, n)
+                            v.text_box("pid", "${pr.pid}", .Fixed { pt: 56.0f32 }, .Hug, pid)
+                            v.text_box("th", "${pr.threads}", .Fixed { pt: 60.0f32 }, .Hug, th)
+                            v.text_box("rss", format_bytes_binary(pr.rss_bytes), .Fixed { pt: 76.0f32 }, .Hug, rss)
                         }
                         draw_h_rule_subtle(mut v, "prr_$pi", p)
                     }
 
                     draw_h_rule(mut v, "la_top_rule", p)
 
-                    v.row("la_hdr", ui.Box { w: .Fill, gap: 10.0f32, align: .Center, pad: ui.Insets.xy(22.0f32, 10.0f32) }) { mut v =>
+                    v.row("la_hdr", ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_6, SP_3) }) { mut v =>
                         let ch = st_col_header(mut v, p)
                         let chr = st_col_header_right(mut v, p)
-                        v.text_box("c1", "LOGIN & BACKGROUND ITEMS (${s.perf.launch_items.len()})", .Fill, .Hug, ch)
-                        v.text_box("c2", "SCOPE", .Fixed { pt: 92.0f32 }, .Hug, ch)
-                        v.text_box("c3", "ACTIONS", .Fixed { pt: 108.0f32 }, .Hug, chr)
+                        v.text_box("c1", "Login & background items (${s.perf.launch_items.len()})", .Fill, .Hug, ch)
+                        v.text_box("c2", "Scope", .Fixed { pt: 92.0f32 }, .Hug, ch)
+                        v.text_box("c3", "Actions", .Fixed { pt: 120.0f32 }, .Hug, chr)
                     }
                     draw_h_rule_subtle(mut v, "lah_r", p)
 
                     if s.perf.launch_items.is_empty() {
-                        v.col("la_none", ui.Box { w: .Fill, pad: ui.Insets.xy(22.0f32, 16.0f32) }) { mut v =>
-                            let m = st_muted(mut v, p, 12.0f32)
-                            v.text("m", "No third-party LaunchAgents or LaunchDaemons detected.", m)
-                        }
+                        draw_empty_state(
+                            mut v,
+                            "la_none",
+                            p,
+                            .AllClear,
+                            EmptyCopy {
+                                symbol: "checkmark.circle.fill",
+                                title: "No third-party background items",
+                                detail: "No user LaunchAgents or system LaunchDaemons were detected.",
+                            },
+                        )
                     } else {
                         let show_la = if s.perf.launch_items.len() < 18 { s.perf.launch_items.len() } else { 18 }
                         for li in 0..show_la {
                             let item = s.perf.launch_items[li]
                             let r_st = st_table_row(mut v, p, false)
-                            v.row("la_$li", ui.Box { w: .Fill, gap: 10.0f32, align: .Center, pad: ui.Insets.xy(22.0f32, 6.0f32), style: r_st }) { mut v =>
-                                let n = st_mono(mut v, 11.5f32, p.ink_secondary)
-                                let sc = st_muted(mut v, p, 11.0f32)
-                                v.text_box("n", truncate_middle(item.label, 38), .Fill, .Hug, n)
+                            v.row("la_$li", ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_6, SP_2), style: r_st }) { mut v =>
+                                let n = st_mono(mut v, FS_SM, p.ink_secondary)
+                                let sc = st_muted(mut v, p, FS_XS)
+                                v.text_box("n", truncate_middle(item.label, 36), .Fill, .Hug, n)
                                 v.text_box("sc", item.scope.badge(), .Fixed { pt: 92.0f32 }, .Hug, sc)
-                                v.row("acts", ui.Box { w: .Fixed { pt: 108.0f32 }, gap: 2.0f32, justify: .End, align: .Center }) { mut v =>
-                                    let rev = st_btn_ghost(mut v, p)
-                                    v.button_box("rev", "Reveal", .Hug, .Hug, rev, Msg.RevealLaunchItem { idx: li })
+                                v.row("acts", ui.Box { w: .Fixed { pt: 120.0f32 }, gap: SP_1, justify: .End, align: .Center }) { mut v =>
+                                    draw_button(mut v, "rev", p, "Reveal", .Ghost, .Neutral, Msg.RevealLaunchItem { idx: li })
                                     if item.removable {
-                                        let tr = st_btn_danger_ghost(mut v, p)
-                                        v.button_box("tr", "Trash", .Hug, .Hug, tr, Msg.RequestConfirm { action: .TrashLaunchItem { idx: li } })
+                                        draw_button(mut v, "tr", p, "Trash", .Ghost, .Danger, Msg.RequestConfirm { action: .TrashLaunchItem { idx: li } })
                                     }
                                 }
                             }
@@ -197,11 +201,11 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
             draw_v_rule(mut v, "p_v_div", p)
 
-            v.scroll("maint_scroll", ui.Box { w: .Fixed { pt: 332.0f32 }, h: .Fill }) { mut v =>
+            v.scroll("maint_scroll", ui.Box { w: .Fixed { pt: 336.0f32 }, h: .Fill }) { mut v =>
                 v.col("maint_list", ui.Box { w: .Fill, gap: 0.0f32 }) { mut v =>
-                    v.row("mh", ui.Box { w: .Fill, pad: ui.Insets.xy(20.0f32, 10.0f32) }) { mut v =>
+                    v.row("mh", ui.Box { w: .Fill, pad: ui.Insets.xy(SP_4, SP_3) }) { mut v =>
                         let ch = st_col_header(mut v, p)
-                        v.text("h", "MAINTENANCE TASKS", ch)
+                        v.text("h", "Maintenance tasks", ch)
                     }
                     draw_h_rule_subtle(mut v, "mh_r", p)
 
@@ -214,15 +218,22 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     draw_maint_row(s, p, mut v, "mt_font", "Reset User Font Cache", "atsutil databases -removeUser", .ClearUserFontCache)
                     draw_h_rule(mut v, "mr4", p)
 
-                    v.row("mt_trash", ui.Box { w: .Fill, gap: 10.0f32, align: .Center, pad: ui.Insets.xy(20.0f32, 14.0f32) }) { mut v =>
+                    v.row("mt_trash", ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_4, SP_4) }) { mut v =>
                         v.col("t", ui.Box { w: .Fill, gap: 2.0f32 }) { mut v =>
-                            let h = st_heading(mut v, p, 12.5f32)
-                            let d_st = st_muted(mut v, p, 10.5f32)
+                            let h = st_heading(mut v, p, FS_BASE)
+                            let d_st = st_muted(mut v, p, FS_XS)
                             v.text("h", "Empty User Trash", h)
                             v.text("d", "Permanently deletes ~/.Trash contents", d_st)
                         }
-                        let btn = st_btn_danger(mut v, p)
-                        v.button_box("go", if s.dry_run { "Preview" } else { "Empty..." }, .Hug, .Hug, btn, Msg.RequestConfirm { action: .EmptyUserTrash })
+                        draw_button(
+                            mut v,
+                            "go",
+                            p,
+                            if s.dry_run { "Preview" } else { "Empty Trash" },
+                            .Secondary,
+                            .Danger,
+                            Msg.RequestConfirm { action: .EmptyUserTrash },
+                        )
                     }
                 }
             }
@@ -231,14 +242,13 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 }
 
 priv fn draw_maint_row(s: AppState, p: Palette, mut v: ui.View<Msg>, key: str, title: str, cmd_hint: str, task: MaintenanceTaskId) {
-    v.row(key, ui.Box { w: .Fill, gap: 10.0f32, align: .Center, pad: ui.Insets.xy(20.0f32, 12.0f32) }) { mut v =>
+    v.row(key, ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_4, SP_3) }) { mut v =>
         v.col("t", ui.Box { w: .Fill, gap: 2.0f32 }) { mut v =>
-            let h = st_heading(mut v, p, 12.5f32)
-            let c = st_mono(mut v, 10.5f32, p.ink_muted)
+            let h = st_heading(mut v, p, FS_BASE)
+            let c = st_mono(mut v, FS_XS, p.ink_muted)
             v.text("h", title, h)
             v.text("c", cmd_hint, c)
         }
-        let btn = st_btn_secondary(mut v, p)
-        v.button_box("run", if s.dry_run { "Preview" } else { "Run" }, .Hug, .Hug, btn, Msg.RunMaintenance { task })
+        draw_button(mut v, "run", p, if s.dry_run { "Preview" } else { "Run" }, .Secondary, .Neutral, Msg.RunMaintenance { task })
     }
 }

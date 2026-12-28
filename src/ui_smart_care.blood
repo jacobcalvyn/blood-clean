@@ -3,77 +3,80 @@ namespace blood_clean
 
 pub fn draw_smart_care(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     v.col("sc_root", ui.Box { w: .Fill, h: .Fill, gap: 0.0f32 }) { mut v =>
-        // Top Toolbar Bar
+        // Top Toolbar Bar (single primary CTA in initial viewport)
         v.row("sc_bar", ui.Box {
             w: .Fill,
             justify: .SpaceBetween,
             align: .Center,
-            pad: ui.Insets { left: 24.0f32, top: 16.0f32, right: 24.0f32, bottom: 14.0f32 },
+            pad: ui.Insets.xy(SP_6, SP_4),
         }) { mut v =>
-            v.col("titles", ui.Box { w: .Hug, gap: 2.0f32 }) { mut v =>
-                let h = st_title(mut v, p, 18.0f32)
-                let sub = st_muted(mut v, p, 11.5f32)
+            v.col("titles", ui.Box { w: .Hug, gap: SP_1 }) { mut v =>
+                let h = st_title(mut v, p, FS_LG)
+                let sub = st_muted(mut v, p, FS_SM)
                 v.text_box("h", "Smart Care", .Hug, .Hug, h)
                 v.text_box("sub", s.macos_info, .Hug, .Hug, sub)
             }
-            v.row("actions", ui.Box { w: .Hug, gap: 8.0f32, align: .Center }) { mut v =>
+            v.row("actions", ui.Box { w: .Hug, gap: SP_2, align: .Center }) { mut v =>
                 if s.total_freed_session > 0 {
                     draw_inline_tag(mut v, "freed", p, "Freed ${format_bytes(s.total_freed_session)}", p.ok)
                 }
                 if s.is_scanning {
-                    let stop_st = st_btn_danger(mut v, p)
-                    v.button_box("stop", "Stop Scan", .Hug, .Hug, stop_st, Msg.CancelScan)
+                    draw_button(mut v, "stop", p, "Stop Scan", .Secondary, .Danger, Msg.CancelScan)
                 } else if s.has_smart_care && s.smart_care_reclaimable() > 0 {
-                    let rescan_st = st_btn_secondary(mut v, p)
-                    v.button_box("rescan", "Rescan", .Hug, .Hug, rescan_st, Msg.StartSmartCare)
-                    let clean_st = st_btn_primary(mut v, p)
+                    draw_button(mut v, "rescan", p, "Rescan", .Secondary, .Neutral, Msg.StartSmartCare)
                     let lbl = if s.dry_run {
                         "Preview Clean (${format_bytes(s.smart_care_reclaimable())})"
                     } else {
                         "Clean ${format_bytes(s.smart_care_reclaimable())}"
                     }
-                    v.button_box("clean", lbl, .Hug, .Hug, clean_st, Msg.RequestConfirm { action: .CleanSmartCare })
+                    draw_button(mut v, "clean", p, lbl, .Primary, .Neutral, Msg.RequestConfirm { action: .CleanSmartCare })
                 } else {
-                    let scan_st = st_btn_primary(mut v, p)
-                    v.button_box("scan", "Scan Mac  ⌘R", .Hug, .Hug, scan_st, Msg.StartSmartCare)
+                    draw_button(mut v, "scan", p, "Scan Mac  ⌘R", .Primary, .Neutral, Msg.StartSmartCare)
                 }
             }
         }
         draw_h_rule(mut v, "sc_hdr_rule", p)
 
-        // Scrollable Full-Viewport Workbench
+        // Scrollable Full-Viewport Workbench (fits cleanly inside 1220x780 without clipping bottom cards)
         v.scroll("sc_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            v.col("sc_body", ui.Box { w: .Fill, gap: 18.0f32, pad: ui.Insets.all(24.0f32) }) { mut v =>
-                // Top Asymmetric Hero Split (exact 226pt matched height)
-                v.row("sc_hero_row", ui.Box { w: .Fill, gap: 16.0f32 }) { mut v =>
+            v.col("sc_body", ui.Box { w: .Fill, gap: SP_3, pad: ui.Insets.xy(SP_6, SP_4) }) { mut v =>
+                // Top Asymmetric Hero Split (exact 204pt matched height)
+                v.row("sc_hero_row", ui.Box { w: .Fill, gap: SP_4 }) { mut v =>
                     let panel_st = st_panel(mut v, p)
-                    v.col("sc_storage_panel", ui.Box { w: .Fill, h: .Fixed { pt: 226.0f32 }, justify: .SpaceBetween, gap: 12.0f32, pad: ui.Insets.all(20.0f32), style: panel_st }) { mut v =>
+                    v.col("sc_storage_panel", ui.Box {
+                        w: .Fill,
+                        h: .Fixed { pt: 204.0f32 },
+                        justify: .SpaceBetween,
+                        gap: SP_2,
+                        pad: ui.Insets.all(SP_4),
+                        style: panel_st,
+                    }) { mut v =>
                         let reclaimable = s.smart_care_reclaimable()
                         let disk_total = s.perf.disk.total_bytes
                         let disk_used = s.perf.disk.used_bytes
                         let disk_free = s.perf.disk.free_bytes
                         let disk_purge = s.perf.disk.purgeable_bytes
 
-                        v.col("metric_block", ui.Box { w: .Fill, gap: 4.0f32 }) { mut v =>
+                        v.col("metric_block", ui.Box { w: .Fill, gap: SP_1 }) { mut v =>
                             let cap_st = st_col_header(mut v, p)
-                            let big_st = st_display(mut v, p, 36.0f32)
-                            let desc_st = st_body(mut v, p, 12.5f32)
+                            let big_st = st_display(mut v, p, FS_DISPLAY)
+                            let desc_st = st_body(mut v, p, FS_BASE)
 
                             if s.is_scanning {
                                 let pct_i = (s.scan_progress * 100.0f32).to_u64()
-                                v.text("cap", "ACTIVE SCAN", cap_st)
+                                v.text("cap", "Active scan", cap_st)
                                 v.text("big", "$pct_i%", big_st)
                                 v.text("desc", s.scan_label, desc_st)
                             } else if s.has_smart_care {
-                                v.text("cap", "RECLAIMABLE SPACE", cap_st)
+                                v.text("cap", "Reclaimable space", cap_st)
                                 v.text("big", format_bytes(reclaimable), big_st)
                                 v.text(
                                     "desc",
-                                    "${s.junk.item_count} junk items · ${s.clutter.duplicate_groups.len()} duplicate groups · ${s.apps.apps.len()} apps",
+                                    "${format_item_count(s.junk.item_count)} junk · ${s.clutter.duplicate_groups.len()} duplicate groups · ${s.apps.apps.len()} apps",
                                     desc_st,
                                 )
                             } else {
-                                v.text("cap", "MACINTOSH HD AVAILABLE", cap_st)
+                                v.text("cap", "Macintosh HD available", cap_st)
                                 v.text("big", format_bytes(disk_free), big_st)
                                 v.text(
                                     "desc",
@@ -84,8 +87,8 @@ pub fn draw_smart_care(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         }
 
                         // Native macOS Segmented Storage Bar
-                        v.col("seg_wrap", ui.Box { w: .Fill, gap: 8.0f32 }) { mut v =>
-                            let bar_w: f32 = 540.0f32
+                        v.col("seg_wrap", ui.Box { w: .Fill, gap: SP_2 }) { mut v =>
+                            let bar_w: f32 = 528.0f32
                             let junk_b = if s.has_junk_scan { s.junk.total_bytes } else { 0 }
                             let clut_b = if s.has_clutter_scan { s.clutter.total_duplicate_wasted + s.clutter.total_installer_bytes } else { 0 }
                             let apps_b = if s.has_apps_scan { s.apps.total_apps_bytes } else { 0 }
@@ -95,48 +98,44 @@ pub fn draw_smart_care(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                                 0
                             }
 
-                            let seg_track = v.style(ui.Style { bg: .Some(p.track), radius: 4.0f32, corners: .Rounded, clip_children: true })
-                            v.row("seg_bar", ui.Box { w: .Fixed { pt: bar_w }, h: .Fixed { pt: 10.0f32 }, gap: 1.5f32, style: seg_track }) { mut v =>
-                                draw_storage_slice(mut v, "s_sys", other_used, disk_total, bar_w, chart_color(p, 5u32))
+                            let seg_track = v.style(ui.Style { bg: .Some(p.track), radius: RAD_SM, corners: .Rounded, clip_children: true })
+                            v.row("seg_bar", ui.Box { w: .Fixed { pt: bar_w }, h: .Fixed { pt: SP_2 }, gap: 2.0f32, style: seg_track }) { mut v =>
+                                draw_storage_slice(mut v, "s_sys", other_used, disk_total, bar_w, p.chart_slate)
                                 draw_storage_slice(mut v, "s_app", apps_b, disk_total, bar_w, p.accent)
-                                draw_storage_slice(mut v, "s_clut", clut_b, disk_total, bar_w, chart_color(p, 3u32))
-                                draw_storage_slice(mut v, "s_junk", junk_b, disk_total, bar_w, chart_color(p, 4u32))
-                                draw_storage_slice(mut v, "s_prg", disk_purge, disk_total, bar_w, p.teal)
+                                draw_storage_slice(mut v, "s_clut", clut_b, disk_total, bar_w, p.chart_ochre)
+                                draw_storage_slice(mut v, "s_junk", junk_b, disk_total, bar_w, p.chart_vermilion)
+                                draw_storage_slice(mut v, "s_prg", disk_purge, disk_total, bar_w, p.chart_teal)
                             }
 
-                            v.row("seg_leg", ui.Box { w: .Hug, gap: 16.0f32, align: .Center }) { mut v =>
-                                draw_legend_dot(mut v, "l_sys", p, "System & Data", chart_color(p, 5u32))
+                            v.row("seg_leg", ui.Box { w: .Hug, gap: SP_4, align: .Center }) { mut v =>
+                                draw_legend_dot(mut v, "l_sys", p, "System & Data", p.chart_slate)
                                 if s.has_apps_scan {
                                     draw_legend_dot(mut v, "l_app", p, "Apps (${format_bytes(apps_b)})", p.accent)
                                 }
                                 if s.has_junk_scan {
-                                    draw_legend_dot(mut v, "l_junk", p, "Junk (${format_bytes(junk_b)})", chart_color(p, 4u32))
+                                    draw_legend_dot(mut v, "l_junk", p, "Junk (${format_bytes(junk_b)})", p.chart_vermilion)
                                 }
-                                draw_legend_dot(mut v, "l_prg", p, "Purgeable (${format_bytes(disk_purge)})", p.teal)
+                                draw_legend_dot(mut v, "l_prg", p, "Purgeable (${format_bytes(disk_purge)})", p.chart_teal)
                             }
                         }
 
                         if s.is_scanning {
-                            draw_slim_bar(mut v, "sc_prog", p, s.scan_progress, 540.0f32, p.accent)
+                            draw_slim_bar(mut v, "sc_prog", p, s.scan_progress, 528.0f32, p.accent)
                         } else {
-                            v.row("sc_quick_row", ui.Box { w: .Hug, gap: 8.0f32, align: .Center }) { mut v =>
-                                let b1 = st_btn_secondary(mut v, p)
-                                let b2 = st_btn_secondary(mut v, p)
-                                let b3 = st_btn_secondary(mut v, p)
-                                v.button_box("q_junk", "Scan Junk", .Hug, .Hug, b1, Msg.StartJunkScan)
-                                v.button_box("q_lens", "Open Space Lens", .Hug, .Hug, b2, Msg.SelectTab { tab: .SpaceLens })
-                                v.button_box("q_clut", "Find Duplicates", .Hug, .Hug, b3, Msg.StartClutterScan)
+                            v.row("sc_quick_row", ui.Box { w: .Hug, gap: SP_2, align: .Center }) { mut v =>
+                                draw_button(mut v, "q_junk", p, "Scan Junk", .Secondary, .Neutral, Msg.StartJunkScan)
+                                draw_button(mut v, "q_lens", p, "Open Space Lens", .Secondary, .Neutral, Msg.SelectTab { tab: .SpaceLens })
+                                draw_button(mut v, "q_clut", p, "Find Duplicates", .Secondary, .Neutral, Msg.StartClutterScan)
                             }
                         }
                     }
 
-                    // Right Panel (290pt): Dead-Centered Precision Radial Gauge + Vitals
+                    // Right Panel (296pt): Dead-Centered Precision Radial Gauge + Vitals
                     let right_st = st_panel(mut v, p)
                     let is_scanning = s.is_scanning
                     let has_done = s.has_smart_care
                     let scan_pct = s.scan_progress
                     let used_ratio = safe_ratio(s.perf.disk.used_bytes, s.perf.disk.total_bytes)
-                    let c_hair = p.hairline
                     let c_track = p.track
                     let c_acc = p.accent
                     let c_teal = p.teal
@@ -144,29 +143,34 @@ pub fn draw_smart_care(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     let c_danger = p.danger
                     let c_ok = p.ok
 
-                    v.col("sc_gauge_panel", ui.Box { w: .Fixed { pt: 290.0f32 }, h: .Fixed { pt: 226.0f32 }, justify: .SpaceBetween, gap: 10.0f32, align: .Center, pad: ui.Insets.all(20.0f32), style: right_st }) { mut v =>
-                        v.stack("gauge_wrap", ui.Box { w: .Fixed { pt: 136.0f32 }, h: .Fixed { pt: 136.0f32 } }) { mut v =>
-                            v.canvas("gauge_cv", ui.Size { w: 136.0f32, h: 136.0f32 }) { mut ctx, t =>
-                                let c = ui.canvas.Pt.new(68.0f32, 68.0f32)
+                    v.col("sc_gauge_panel", ui.Box {
+                        w: .Fixed { pt: 296.0f32 },
+                        h: .Fixed { pt: 204.0f32 },
+                        justify: .SpaceBetween,
+                        gap: SP_2,
+                        align: .Center,
+                        pad: ui.Insets.all(SP_4),
+                        style: right_st,
+                    }) { mut v =>
+                        v.stack("gauge_wrap", ui.Box { w: .Fixed { pt: 120.0f32 }, h: .Fixed { pt: 120.0f32 } }) { mut v =>
+                            v.canvas("gauge_cv", ui.Size { w: 120.0f32, h: 120.0f32 }) { mut ctx, t =>
+                                let c = ui.canvas.Pt.new(60.0f32, 60.0f32)
                                 let pi2: f32 = 6.2831853f32
                                 let top: f32 = -1.5707963f32
 
-                                ctx.ring(c, 62.0f32, 0.0f32, pi2, 1.0f32, ui.canvas.StrokeStyle {
-                                    width: 1.0f32,
-                                    ink: c_hair,
-                                })
-                                ctx.ring(c, 52.0f32, 0.0f32, pi2, 1.0f32, ui.canvas.StrokeStyle {
-                                    width: 7.0f32,
+                                // Full-width clean circular track (zero floating wireframe rings)
+                                ctx.ring(c, 48.0f32, 0.0f32, pi2, 1.0f32, ui.canvas.StrokeStyle {
+                                    width: 8.0f32,
                                     ink: c_track,
                                 })
 
                                 if is_scanning {
                                     let phase = t.cycle_ms(1600) * pi2
-                                    ctx.arc(c, 52.0f32, phase, phase + 1.9f32, ui.canvas.StrokeStyle {
-                                        width: 7.0f32,
+                                    ctx.arc(c, 48.0f32, phase, phase + 1.9f32, ui.canvas.StrokeStyle {
+                                        width: 8.0f32,
                                         ink: c_acc,
                                     })
-                                    ctx.arc(c, 62.0f32, top, top + scan_pct * pi2, ui.canvas.StrokeStyle {
+                                    ctx.arc(c, 56.0f32, top, top + scan_pct * pi2, ui.canvas.StrokeStyle {
                                         width: 2.0f32,
                                         ink: c_teal,
                                     })
@@ -180,19 +184,19 @@ pub fn draw_smart_care(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                                     } else {
                                         c_acc
                                     }
-                                    ctx.arc(c, 52.0f32, top, top + used_ratio * pi2, ui.canvas.StrokeStyle {
-                                        width: 7.0f32,
+                                    ctx.arc(c, 48.0f32, top, top + used_ratio * pi2, ui.canvas.StrokeStyle {
+                                        width: 8.0f32,
                                         ink: arc_col,
                                     })
                                 }
                             }
 
-                            v.col("gauge_center", ui.Box { w: .Fill, h: .Fill, gap: 2.0f32, align: .Center, justify: .Center }) { mut v =>
+                            v.col("gauge_center", ui.Box { w: .Fill, h: .Fill, gap: SP_1, align: .Center, justify: .Center }) { mut v =>
                                 let used_pct = (used_ratio * 100.0f32).to_u64()
-                                let v_st = st_mono(mut v, 21.0f32, p.ink_primary)
-                                let l_st = st_col_header(mut v, p)
+                                let v_st = st_mono(mut v, FS_XL, p.ink_primary)
+                                let l_st = st_muted(mut v, p, FS_XS)
                                 v.text_box("gv", "$used_pct%", .Hug, .Hug, v_st)
-                                v.text_box("gl", "DISK USED", .Hug, .Hug, l_st)
+                                v.text_box("gl", "Disk used", .Hug, .Hug, l_st)
                             }
                         }
 
@@ -204,10 +208,10 @@ pub fn draw_smart_care(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                             0.0
                         }
                         let cpu_pct = s.perf.metrics.cpu_user_pct + s.perf.metrics.cpu_sys_pct
-                        v.row("gp_vitals", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
-                            draw_compact_vital(mut v, "v_ram", p, "RAM", format_pct(mem_pct))
+                        v.row("gp_vitals", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, pad: ui.Insets.xy(SP_2, 0.0f32) }) { mut v =>
+                            draw_compact_vital(mut v, "v_ram", p, "Memory", format_pct(mem_pct))
                             draw_compact_vital(mut v, "v_cpu", p, "CPU", format_pct(cpu_pct))
-                            draw_compact_vital(mut v, "v_th", p, "THERMAL", thermal_state_label(s.perf.metrics.thermal_state))
+                            draw_compact_vital(mut v, "v_th", p, "Thermal", thermal_state_label(s.perf.metrics.thermal_state))
                         }
                     }
                 }
@@ -215,13 +219,13 @@ pub fn draw_smart_care(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 // Middle Panel: Module Inspection Table
                 let tbl_panel = st_panel(mut v, p)
                 v.col("sc_mod_panel", ui.Box { w: .Fill, gap: 0.0f32, style: tbl_panel }) { mut v =>
-                    v.row("tbl_hdr", ui.Box { w: .Fill, gap: 12.0f32, align: .Center, pad: ui.Insets.xy(16.0f32, 10.0f32) }) { mut v =>
+                    v.row("tbl_hdr", ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_4, SP_3) }) { mut v =>
                         let ch = st_col_header(mut v, p)
                         let chr = st_col_header_right(mut v, p)
-                        v.text_box("c1", "MODULE", .Fixed { pt: 164.0f32 }, .Hug, ch)
-                        v.text_box("c2", "INSPECTION SCOPE", .Fill, .Hug, ch)
-                        v.text_box("c3", "STATUS", .Fixed { pt: 120.0f32 }, .Hug, chr)
-                        v.text_box("c4", "", .Fixed { pt: 70.0f32 }, .Hug, chr)
+                        v.text_box("c1", "Module", .Fixed { pt: 168.0f32 }, .Hug, ch)
+                        v.text_box("c2", "Inspection scope", .Fill, .Hug, ch)
+                        v.text_box("c3", "Status", .Fixed { pt: 120.0f32 }, .Hug, chr)
+                        v.text_box("c4", "", .Fixed { pt: 64.0f32 }, .Hug, chr)
                     }
                     draw_h_rule(mut v, "tbl_h_rule", p)
 
@@ -251,9 +255,9 @@ pub fn draw_smart_care(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                             tab: .MyClutter,
                             title: "My Clutter",
                             detail: if s.has_clutter_scan {
-                                "${s.clutter.duplicate_groups.len()} BLAKE3 duplicate groups · ${s.clutter.large_files.len()} large files · ${s.clutter.installers.len()} installers"
+                                "${s.clutter.duplicate_groups.len()} duplicate groups · ${s.clutter.large_files.len()} large files · ${s.clutter.installers.len()} installers"
                             } else {
-                                "2-stage BLAKE3 exact duplicates, files >= 50 MB & forgotten Downloads installers"
+                                "Exact duplicate files, large files >= 50 MB & forgotten Downloads installers"
                             },
                             metric: if s.has_clutter_scan {
                                 format_bytes(s.clutter.total_duplicate_wasted + s.clutter.total_installer_bytes)
@@ -273,9 +277,9 @@ pub fn draw_smart_care(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                             tab: .Applications,
                             title: "Applications",
                             detail: if s.has_apps_scan {
-                                "${s.apps.universal_count} Universal (${format_bytes(s.apps.total_universal_x86_bytes)} x86_64) · ${format_bytes(s.apps.total_leftovers_bytes)} leftovers"
+                                "${s.apps.universal_count} Universal (${format_bytes(s.apps.total_universal_x86_bytes)} Intel) · ${format_bytes(s.apps.total_leftovers_bytes)} leftovers"
                             } else {
-                                "Full .app uninstaller with ~/Library leftover scan & Mach-O architecture inspector"
+                                "Complete app uninstaller with ~/Library leftovers & Apple Silicon check"
                             },
                             metric: if s.has_apps_scan { "${s.apps.apps.len()} apps" } else { "Ready" },
                             highlight: false,
@@ -302,27 +306,26 @@ pub fn draw_smart_care(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     )
                 }
 
-                // Bottom Dual Live Panel
-                v.row("sc_bottom_split", ui.Box { w: .Fill, gap: 16.0f32 }) { mut v =>
+                // Bottom Dual Live Panel (matched 192pt height so bottom card edges lock flush)
+                v.row("sc_bottom_split", ui.Box { w: .Fill, gap: SP_4 }) { mut v =>
                     let proc_panel = st_panel(mut v, p)
-                    v.col("sc_procs", ui.Box { w: .Fill, gap: 0.0f32, style: proc_panel }) { mut v =>
-                        v.row("ph", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, pad: ui.Insets.xy(16.0f32, 11.0f32) }) { mut v =>
+                    v.col("sc_procs", ui.Box { w: .Fill, h: .Fixed { pt: 192.0f32 }, gap: 0.0f32, style: proc_panel }) { mut v =>
+                        v.row("ph", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, pad: ui.Insets.xy(SP_4, SP_2) }) { mut v =>
                             let ch = st_col_header(mut v, p)
-                            v.text_box("t", "LIVE TOP MEMORY PROCESSES", .Hug, .Hug, ch)
-                            let g = st_btn_ghost(mut v, p)
-                            v.button_box("all", "View All", .Hug, .Hug, g, Msg.SelectTab { tab: .Performance })
+                            v.text_box("t", "Top memory processes", .Hug, .Hug, ch)
+                            draw_button(mut v, "all", p, "All Processes", .Ghost, .Neutral, Msg.SelectTab { tab: .Performance })
                         }
                         draw_h_rule(mut v, "ph_r", p)
-                        let show_p = if s.perf.processes.len() < 5 { s.perf.processes.len() } else { 5 }
+                        let show_p = if s.perf.processes.len() < 4 { s.perf.processes.len() } else { 4 }
                         for pi in 0..show_p {
                             let pr = s.perf.processes[pi]
-                            v.row("sp_$pi", ui.Box { w: .Fill, gap: 10.0f32, align: .Center, pad: ui.Insets.xy(16.0f32, 9.0f32) }) { mut v =>
-                                let n = st_heading(mut v, p, 12.0f32)
-                                let pid = st_mono(mut v, 10.5f32, p.ink_muted)
-                                let rss = st_mono_right(mut v, 12.0f32, p.ink_primary)
-                                v.text_box("n", truncate_middle(pr.name, 26), .Fill, .Hug, n)
+                            v.row("sp_$pi", ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_4, SP_2) }) { mut v =>
+                                let n = st_heading(mut v, p, FS_SM)
+                                let pid = st_mono(mut v, FS_XS, p.ink_muted)
+                                let rss = st_mono_right(mut v, FS_SM, p.ink_primary)
+                                v.text_box("n", truncate_tail(pr.name, 36), .Fill, .Hug, n)
                                 v.text_box("pid", "PID ${pr.pid}", .Hug, .Hug, pid)
-                                v.text_box("rss", format_bytes(pr.rss_bytes), .Fixed { pt: 74.0f32 }, .Hug, rss)
+                                v.text_box("rss", format_bytes_binary(pr.rss_bytes), .Fixed { pt: 76.0f32 }, .Hug, rss)
                             }
                             if pi + 1 < show_p {
                                 draw_h_rule_subtle(mut v, "spr_$pi", p)
@@ -331,12 +334,11 @@ pub fn draw_smart_care(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     }
 
                     let qa_panel = st_panel(mut v, p)
-                    v.col("sc_quick_maint", ui.Box { w: .Fixed { pt: 360.0f32 }, gap: 0.0f32, style: qa_panel }) { mut v =>
-                        v.row("qh", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, pad: ui.Insets.xy(16.0f32, 11.0f32) }) { mut v =>
+                    v.col("sc_quick_maint", ui.Box { w: .Fixed { pt: 368.0f32 }, h: .Fixed { pt: 192.0f32 }, gap: 0.0f32, style: qa_panel }) { mut v =>
+                        v.row("qh", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, pad: ui.Insets.xy(SP_4, SP_2) }) { mut v =>
                             let ch = st_col_header(mut v, p)
-                            v.text_box("t", if s.audit_log.is_empty() { "QUICK MAINTENANCE" } else { "SAFETY AUDIT LOG (${s.audit_log.len()})" }, .Hug, .Hug, ch)
-                            let g = st_btn_ghost(mut v, p)
-                            v.button_box("all", "Tools", .Hug, .Hug, g, Msg.SelectTab { tab: .Performance })
+                            v.text_box("t", if s.audit_log.is_empty() { "Quick maintenance" } else { "Safety audit log (${s.audit_log.len()})" }, .Hug, .Hug, ch)
+                            draw_button(mut v, "all", p, "All Tools", .Ghost, .Neutral, Msg.SelectTab { tab: .Performance })
                         }
                         draw_h_rule(mut v, "qh_r", p)
 
@@ -345,19 +347,17 @@ pub fn draw_smart_care(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                             draw_h_rule_subtle(mut v, "qmr1", p)
                             draw_sc_quick_task(s, p, mut v, "qm2", "Clear QuickLook Cache", "qlmanage -r cache", .ResetQuickLookCache)
                             draw_h_rule_subtle(mut v, "qmr2", p)
-                            draw_sc_quick_task(s, p, mut v, "qm3", "Reload QuickLook Plugins", "qlmanage -r", .ResetQuickLookGenerators)
-                            draw_h_rule_subtle(mut v, "qmr3", p)
-                            draw_sc_quick_task(s, p, mut v, "qm4", "Reset User Font Cache", "atsutil databases -removeUser", .ClearUserFontCache)
+                            draw_sc_quick_task(s, p, mut v, "qm3", "Reload QuickLook Generators", "qlmanage -r", .ResetQuickLookGenerators)
                         } else {
-                            let show_n = if s.audit_log.len() < 5 { s.audit_log.len() } else { 5 }
+                            let show_n = if s.audit_log.len() < 4 { s.audit_log.len() } else { 4 }
                             for i in 0..show_n {
                                 let rec = s.audit_log[s.audit_log.len() - 1 - i]
-                                v.row("ar_$i", ui.Box { w: .Fill, gap: 8.0f32, align: .Center, pad: ui.Insets.xy(14.0f32, 8.0f32) }) { mut v =>
+                                v.row("ar_$i", ui.Box { w: .Fill, gap: SP_2, align: .Center, pad: ui.Insets.xy(SP_4, SP_2) }) { mut v =>
                                     let tc = if rec.dry_run { p.warn } else if rec.ok { p.ok } else { p.danger }
-                                    let tl = if rec.dry_run { "DRY" } else if rec.ok { "TRASH" } else { "BLOCK" }
+                                    let tl = if rec.dry_run { "Dry run" } else if rec.ok { "Trash" } else { "Blocked" }
                                     draw_inline_tag(mut v, "tg", p, tl, tc)
-                                    let p_st = st_mono(mut v, 11.0f32, p.ink_secondary)
-                                    let sz_st = st_mono_right(mut v, 11.0f32, p.ink_primary)
+                                    let p_st = st_mono(mut v, FS_XS, p.ink_secondary)
+                                    let sz_st = st_mono_right(mut v, FS_XS, p.ink_primary)
                                     v.text_box("p", truncate_middle(shorten_home(rec.path, s.home), 26), .Fill, .Hug, p_st)
                                     v.text_box("sz", format_bytes(rec.bytes_freed), .Fixed { pt: 64.0f32 }, .Hug, sz_st)
                                 }
@@ -384,41 +384,41 @@ priv struct ModuleAuditRow {
 
 priv fn draw_audit_module_row(mut v: ui.View<Msg>, p: Palette, row: ModuleAuditRow) {
     let r_st = st_table_row(mut v, p, false)
-    v.row(row.key, ui.Box { w: .Fill, gap: 12.0f32, align: .Center, pad: ui.Insets.xy(16.0f32, 11.0f32), style: r_st }) { mut v =>
+    v.row(row.key, ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_4, SP_2), style: r_st }) { mut v =>
         v.on_click(Msg.SelectTab { tab: row.tab })
-        v.row("mod", ui.Box { w: .Fixed { pt: 164.0f32 }, gap: 9.0f32, align: .Center }) { mut v =>
+        v.row("mod", ui.Box { w: .Fixed { pt: 168.0f32 }, gap: SP_2, align: .Center }) { mut v =>
             draw_nav_icon(mut v, "ic", row.tab, if row.highlight { p.accent } else { p.ink_secondary })
-            let h = st_heading(mut v, p, 13.0f32)
+            let h = st_heading(mut v, p, FS_BASE)
             v.text_box("t", row.title, .Fill, .Hug, h)
         }
-        let d_st = st_body(mut v, p, 12.0f32)
+        let d_st = st_body(mut v, p, FS_SM)
         v.text_box("det", row.detail, .Fill, .Hug, d_st)
 
-        let m_st = st_mono_right(mut v, 12.0f32, if row.highlight { p.accent } else { p.ink_primary })
+        let m_st = st_mono_right(mut v, FS_SM, if row.highlight { p.accent } else { p.ink_primary })
         v.text_box("met", row.metric, .Fixed { pt: 120.0f32 }, .Hug, m_st)
 
-        let act_st = st_btn_ghost(mut v, p)
-        v.button_box("open", "Inspect", .Fixed { pt: 70.0f32 }, .Hug, act_st, Msg.SelectTab { tab: row.tab })
+        v.row("act_slot", ui.Box { w: .Fixed { pt: 64.0f32 }, justify: .End, align: .Center }) { mut v =>
+            draw_button(mut v, "open", p, "Open", .Ghost, .Neutral, Msg.SelectTab { tab: row.tab })
+        }
     }
 }
 
 priv fn draw_sc_quick_task(s: AppState, p: Palette, mut v: ui.View<Msg>, key: str, title: str, cmd: str, task: MaintenanceTaskId) {
-    v.row(key, ui.Box { w: .Fill, gap: 10.0f32, align: .Center, pad: ui.Insets.xy(16.0f32, 9.0f32) }) { mut v =>
-        v.col("t", ui.Box { w: .Fill, gap: 1.0f32 }) { mut v =>
-            let h = st_heading(mut v, p, 12.0f32)
-            let c = st_mono(mut v, 10.5f32, p.ink_muted)
+    v.row(key, ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_4, SP_2) }) { mut v =>
+        v.col("t", ui.Box { w: .Fill, gap: 2.0f32 }) { mut v =>
+            let h = st_heading(mut v, p, FS_SM)
+            let c = st_mono(mut v, FS_XS, p.ink_muted)
             v.text("h", title, h)
             v.text("c", cmd, c)
         }
-        let btn = st_btn_secondary(mut v, p)
-        v.button_box("run", if s.dry_run { "Preview" } else { "Run" }, .Hug, .Hug, btn, Msg.RunMaintenance { task })
+        draw_button(mut v, "run", p, if s.dry_run { "Preview" } else { "Run" }, .Secondary, .Neutral, Msg.RunMaintenance { task })
     }
 }
 
 priv fn draw_compact_vital(mut v: ui.View<Msg>, key: str, p: Palette, label: str, val: str) {
-    v.col(key, ui.Box { w: .Hug, gap: 2.0f32, align: .Center }) { mut v =>
+    v.col(key, ui.Box { w: .Hug, gap: SP_1, align: .Center }) { mut v =>
         let l = st_col_header(mut v, p)
-        let vv = st_mono(mut v, 12.0f32, p.ink_primary)
+        let vv = st_mono(mut v, FS_SM, p.ink_primary)
         v.text_box("l", label, .Hug, .Hug, l)
         v.text_box("v", val, .Hug, .Hug, vv)
     }
@@ -433,10 +433,10 @@ priv fn draw_storage_slice(mut v: ui.View<Msg>, key: str, bytes: u64, total: u64
 }
 
 priv fn draw_legend_dot(mut v: ui.View<Msg>, key: str, p: Palette, label: str, color: ui.Color) {
-    v.row(key, ui.Box { w: .Hug, gap: 5.0f32, align: .Center }) { mut v =>
+    v.row(key, ui.Box { w: .Hug, gap: SP_1, align: .Center }) { mut v =>
         let dot = v.style(ui.Style { bg: .Some(color), radius: 2.0f32, corners: .Rounded })
-        v.rect("d", ui.Box { w: .Fixed { pt: 7.0f32 }, h: .Fixed { pt: 7.0f32 }, style: dot })
-        let l = st_muted(mut v, p, 11.0f32)
+        v.rect("d", ui.Box { w: .Fixed { pt: SP_2 }, h: .Fixed { pt: SP_2 }, style: dot })
+        let l = st_muted(mut v, p, FS_XS)
         v.text_box("l", label, .Hug, .Hug, l)
     }
 }

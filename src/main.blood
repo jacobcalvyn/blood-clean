@@ -22,7 +22,7 @@ priv fn shell_spec(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
         kind: .Standard {
             initial_size: ui.app.Size.new(1220.0f32, 780.0f32),
             min: .Some(ui.app.Size.new(980.0f32, 640.0f32)),
-            toolbar: .Unified { sidebar_w: 226.0f32 },
+            toolbar: .Unified { sidebar_w: 232.0f32 },
             close: .Close,
         },
         theme: ui_theme_of(s.dark_mode),
@@ -75,13 +75,12 @@ priv fn draw_app(_win: ui.app.Main, s: AppState, mut v: ui.View<Msg>) {
                     let b_col = if s.banner_is_error { p.danger } else if s.dry_run { p.warn } else { p.ok }
                     let b_st = v.style(ui.Style {
                         bg: .Some(b_col.with_alpha(if p.dark { 0.14f32 } else { 0.10f32 })),
-                        pad: ui.Insets.xy(20.0f32, 8.0f32),
+                        pad: ui.Insets.xy(SP_6, SP_2),
                     })
                     v.row("top_banner", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: b_st }) { mut v =>
-                        let txt_st = st_body(mut v, p, 12.0f32)
+                        let txt_st = st_body(mut v, p, FS_SM)
                         v.text_box("bt", s.banner_text, .Fill, .Hug, txt_st)
-                        let dis_st = st_btn_ghost(mut v, p)
-                        v.button_box("bd", "Dismiss", .Hug, .Hug, dis_st, Msg.DismissBanner)
+                        draw_button(mut v, "bd", p, "Dismiss", .Ghost, .Neutral, Msg.DismissBanner)
                     }
                     draw_h_rule(mut v, "banner_rule", p)
                 }
@@ -106,8 +105,8 @@ priv fn draw_confirm_dialog(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let title = confirm_title(s)
     let ui_th = ui_theme_of(s.dark_mode)
     ui.kit.dialog(mut v, "confirm_dlg", open, title, ui_th, Msg.CancelConfirm) { mut v =>
-        v.col("dlg_body", ui.Box { w: .Fill, gap: 14.0f32 }) { mut v =>
-            let desc = st_body(mut v, p, 12.5f32)
+        v.col("dlg_body", ui.Box { w: .Fill, gap: SP_4 }) { mut v =>
+            let desc = st_body(mut v, p, FS_BASE)
             v.text("d", confirm_description(s), desc)
 
             let badge_lbl = if s.dry_run {
@@ -126,24 +125,32 @@ priv fn draw_confirm_dialog(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             }
             ui.kit.callout(mut v, "dlg_note", tone, "Safety Guardrail", badge_lbl, ui_th)
 
-            v.row("dlg_btns", ui.Box { w: .Fill, gap: 8.0f32, justify: .End }) { mut v =>
-                let c_st = st_btn_secondary(mut v, p)
-                let ok_st = if s.confirm is .EmptyUserTrash && !s.dry_run {
-                    st_btn_danger(mut v, p)
+            v.row("dlg_btns", ui.Box { w: .Fill, gap: SP_2, justify: .End }) { mut v =>
+                let keep_lbl = confirm_keep_label(s)
+                draw_button(mut v, "dlg_cancel", p, keep_lbl, .Secondary, .Neutral, Msg.CancelConfirm)
+                let ok_tone: ButtonTone = if s.confirm is .EmptyUserTrash && !s.dry_run { .Danger } else { .Neutral }
+                let ok_lbl = if s.dry_run {
+                    "Run Preview"
+                } else if s.confirm is .EmptyUserTrash {
+                    "Empty Trash"
+                } else if s.confirm is .UninstallSelectedApp {
+                    "Trash App"
                 } else {
-                    st_btn_primary(mut v, p)
+                    "Move to Trash"
                 }
-                v.button_box("dlg_cancel", "Cancel", .Hug, .Hug, c_st, Msg.CancelConfirm)
-                v.button_box(
-                    "dlg_ok",
-                    if s.dry_run { "Run Dry Preview" } else if s.confirm is .EmptyUserTrash { "Empty Trash Now" } else { "Move to Trash" },
-                    .Hug,
-                    .Hug,
-                    ok_st,
-                    Msg.ExecuteConfirm,
-                )
+                draw_button(mut v, "dlg_ok", p, ok_lbl, .Primary, ok_tone, Msg.ExecuteConfirm)
             }
         }
+    }
+}
+
+priv fn confirm_keep_label(s: AppState) -> str {
+    if s.dry_run { return "Close" }
+    match s.confirm {
+        .UninstallSelectedApp => "Keep App"
+        .EmptyUserTrash => "Keep Trash"
+        .TrashLaunchItem { .. } => "Keep Item"
+        _ => "Keep Files"
     }
 }
 
@@ -163,7 +170,7 @@ priv fn confirm_title(s: AppState) -> str {
 priv fn confirm_description(s: AppState) -> str {
     match s.confirm {
         .None => ""
-        .CleanSmartCare => "Blood Clean will process selected System Junk (${format_bytes(s.junk.selected_bytes)}), redundant BLAKE3 duplicates, and selected Downloads installers."
+        .CleanSmartCare => "Blood Clean will process selected System Junk (${format_bytes(s.junk.selected_bytes)}), duplicate files, and selected Downloads installers."
         .CleanSelectedJunk => "Selected System Junk totals ${format_bytes(s.junk.selected_bytes)}. Protected macOS system folders and credentials are always skipped."
         .CleanSelectedClutter => "Selected clutter items total ${format_bytes(s.clutter.selected_bytes())}. Original copies marked 'Keep Original' remain untouched."
         .UninstallSelectedApp => {
@@ -704,34 +711,34 @@ pub fn main() -> u8 {
                             drain_mailbox(mut s, mailbox)
                         }
                         .StartSmartCare => {
-                            queue_scan(mut s, .SmartCare, "Starting Smart Care scan...")
+                            queue_scan(mut s, .SmartCare, "Starting Smart Care scan…")
                         }
                         .StartJunkScan => {
-                            queue_scan(mut s, .SystemJunk, "Scanning macOS caches, logs & dev stores...")
+                            queue_scan(mut s, .SystemJunk, "Scanning macOS caches, logs & dev stores…")
                         }
                         .StartSpaceLens { preset } => {
                             let target = resolve_space_preset(s.home, preset)
-                            queue_scan(mut s, .SpaceLens { dir: target.clone() }, "Mapping ${shorten_home(target, s.home)}...")
+                            queue_scan(mut s, .SpaceLens { dir: target.clone() }, "Mapping ${shorten_home(target, s.home)}…")
                         }
                         .SpaceDrillInto { idx } => {
                             if idx < s.space.entries.len() && s.space.entries[idx].is_dir {
                                 let target = s.space.entries[idx].path.clone()
-                                queue_scan(mut s, .SpaceLens { dir: target.clone() }, "Mapping ${shorten_home(target, s.home)}...")
+                                queue_scan(mut s, .SpaceLens { dir: target.clone() }, "Mapping ${shorten_home(target, s.home)}…")
                             }
                         }
                         .SpaceGoUp => {
                             let parent = parent_dir_or_root(s.space.root_path)
-                            queue_scan(mut s, .SpaceLens { dir: parent.clone() }, "Mapping ${shorten_home(parent, s.home)}...")
+                            queue_scan(mut s, .SpaceLens { dir: parent.clone() }, "Mapping ${shorten_home(parent, s.home)}…")
                         }
                         .StartClutterScan => {
-                            queue_scan(mut s, .MyClutter, "Scanning large files, installers & BLAKE3 duplicates...")
+                            queue_scan(mut s, .MyClutter, "Scanning large files, installers & duplicates…")
                         }
                         .StartAppsScan => {
-                            queue_scan(mut s, .Applications, "Inspecting installed apps & Mach-O headers...")
+                            queue_scan(mut s, .Applications, "Inspecting installed apps & ~/Library leftovers…")
                         }
                         .CancelScan => {
                             s.cancel_requested = true
-                            s.scan_label = "Cancelling scan..."
+                            s.scan_label = "Cancelling scan…"
                         }
                         .SelectJunkCategory { idx } => {
                             if idx < s.junk.categories.len() { s.selected_junk_cat = idx }

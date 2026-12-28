@@ -42,28 +42,28 @@ pub fn execute_worker_job(
 
     match move job {
         .SmartCare => {
-            set_progress(mailbox, "Scanning System Junk & Caches...", 0.12f32)
+            set_progress(mailbox, "Scanning System Junk & Caches…", 0.12f32)
             let junk = scan_system_junk(home, cancel)
             if is_cancelled(cancel) {
                 finish_worker(mailbox)
                 return
             }
 
-            set_progress(mailbox, "Finding Large Files & BLAKE3 Duplicates...", 0.44f32)
+            set_progress(mailbox, "Finding Large Files & Duplicate Copies…", 0.44f32)
             let clutter = scan_my_clutter(home, cancel)
             if is_cancelled(cancel) {
                 finish_worker(mailbox)
                 return
             }
 
-            set_progress(mailbox, "Inspecting Applications & Mach-O Binaries...", 0.76f32)
+            set_progress(mailbox, "Inspecting Installed Applications…", 0.76f32)
             let apps = scan_applications(home, cancel)
             if is_cancelled(cancel) {
                 finish_worker(mailbox)
                 return
             }
 
-            set_progress(mailbox, "Sampling System Performance & Login Items...", 0.94f32)
+            set_progress(mailbox, "Sampling System Performance & Login Items…", 0.94f32)
             let perf = sample_live_performance(home, true)
 
             mailbox.with_mutex { mut m =>
@@ -79,7 +79,7 @@ pub fn execute_worker_job(
             }
         }
         .SystemJunk => {
-            set_progress(mailbox, "Scanning User Caches, Logs & Dev Junk...", 0.28f32)
+            set_progress(mailbox, "Scanning User Caches, Logs & Dev Junk…", 0.28f32)
             let junk = scan_system_junk(home, cancel)
             mailbox.with_mutex { mut m =>
                 m.active = false
@@ -89,7 +89,7 @@ pub fn execute_worker_job(
             }
         }
         .SpaceLens { dir } => {
-            set_progress(mailbox, "Mapping disk usage in ${shorten_home(dir, home)}...", 0.35f32)
+            set_progress(mailbox, "Mapping disk usage in ${shorten_home(dir, home)}…", 0.35f32)
             let snap = scan_space_lens(dir, cancel)
             mailbox.with_mutex { mut m =>
                 m.active = false
@@ -99,7 +99,7 @@ pub fn execute_worker_job(
             }
         }
         .MyClutter => {
-            set_progress(mailbox, "Scanning Large Files, Installers & Duplicates...", 0.30f32)
+            set_progress(mailbox, "Scanning Large Files, Installers & Duplicates…", 0.30f32)
             let report = scan_my_clutter(home, cancel)
             mailbox.with_mutex { mut m =>
                 m.active = false
@@ -109,7 +109,7 @@ pub fn execute_worker_job(
             }
         }
         .Applications => {
-            set_progress(mailbox, "Inspecting .app bundles, leftovers & Mach-O slices...", 0.32f32)
+            set_progress(mailbox, "Inspecting installed apps & ~/Library leftovers…", 0.32f32)
             let report = scan_applications(home, cancel)
             mailbox.with_mutex { mut m =>
                 m.active = false

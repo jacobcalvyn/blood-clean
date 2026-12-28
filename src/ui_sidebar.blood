@@ -1,46 +1,32 @@
-/// Native macOS Aqua Source List sidebar with Light/Dark switcher, Dry Run toggle & HD meter.
+/// Native macOS Aqua Source List sidebar with 28pt targets, Light/Dark switch, Dry Run & HD meter.
 namespace blood_clean
 
 pub fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let sidebar_st = v.style(ui.Style {
         bg: .Some(p.sidebar),
-        pad: ui.Insets { left: 10.0f32, top: 44.0f32, right: 10.0f32, bottom: 14.0f32 },
+        pad: ui.Insets { left: SP_3, top: 44.0f32, right: SP_3, bottom: SP_4 },
     })
 
-    v.row("sidebar_wrap", ui.Box { w: .Fixed { pt: 226.0f32 }, h: .Fill, gap: 0.0f32 }) { mut v =>
-        v.col("sidebar", ui.Box { w: .Fill, h: .Fill, gap: 11.0f32, style: sidebar_st }) { mut v =>
-            // Brand Lockup + Live Light/Dark Theme Switch Button
-            v.row("brand", ui.Box { w: .Fill, gap: 8.0f32, align: .Center, pad: ui.Insets.xy(8.0f32, 2.0f32) }) { mut v =>
+    v.row("sidebar_wrap", ui.Box { w: .Fixed { pt: 232.0f32 }, h: .Fill, gap: 0.0f32 }) { mut v =>
+        v.col("sidebar", ui.Box { w: .Fill, h: .Fill, gap: SP_3, style: sidebar_st }) { mut v =>
+            // Brand Lockup + 28x28pt Appearance Switcher (Sun / Moon)
+            v.row("brand", ui.Box { w: .Fill, gap: SP_2, align: .Center, pad: ui.Insets.xy(SP_2, 0.0f32) }) { mut v =>
                 draw_brand_mark(mut v, "brand_ic", p)
-                let t_st = st_title(mut v, p, 14.5f32)
+                let t_st = st_title(mut v, p, FS_MD)
                 v.text_box("brand_t", "Blood Clean", .Fill, .Hug, t_st)
 
-                // Crisp SF Symbol Appearance Switcher (Sun / Moon)
-                let th_btn = v.style(ui.Style {
-                    bg: .Some(if p.dark { p.surface_alt } else { p.panel }),
-                    hover_bg: .Some(p.hover),
-                    border: .Some(p.hairline),
-                    border_w: 1.0f32,
-                    radius: 6.0f32,
-                    corners: .Rounded,
-                })
-                v.stack("th_sw", ui.Box { w: .Fixed { pt: 26.0f32 }, h: .Fixed { pt: 24.0f32 }, style: th_btn }) { mut v =>
-                    v.on_click(Msg.ToggleTheme)
-                    v.col("ic_c", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                        let sym = if p.dark { "sun.max.fill" } else { "moon.fill" }
-                        draw_sf_symbol(mut v, "sym", sym, 14.0f32, 11.5f32, p.ink_secondary)
-                    }
-                }
+                let sym = if p.dark { "sun.max.fill" } else { "moon.fill" }
+                draw_icon_button(mut v, "th_sw", p, sym, Msg.ToggleTheme)
             }
 
-            // Primary Source List Navigation
-            v.col("nav_group", ui.Box { w: .Fill, gap: 2.0f32, pad: ui.Insets { top: 4.0f32 } }) { mut v =>
+            // Primary Source List Navigation (native macOS sentence-case section header)
+            v.col("nav_group", ui.Box { w: .Fill, gap: SP_1, pad: ui.Insets { top: SP_1 } }) { mut v =>
                 let hdr_st = v.style(ui.Style {
                     color: .Some(p.ink_muted),
-                    font: ui.Font { size_pt: 10.0f32, face: ui.FACE_SEMIBOLD, explicit_face: true, letter_spacing: 0.7f32 },
-                    pad: ui.Insets { left: 8.0f32, top: 2.0f32, right: 8.0f32, bottom: 4.0f32 },
+                    font: ui.Font { size_pt: FS_XS, face: ui.FACE_SEMIBOLD, explicit_face: true },
+                    pad: ui.Insets { left: SP_2, top: 0.0f32, right: SP_2, bottom: SP_1 },
                 })
-                v.text("nav_hdr", "MODULES", hdr_st)
+                v.text("nav_hdr", "Modules", hdr_st)
 
                 draw_nav_row(s, p, mut v, .SmartCare, "⌘1", if s.has_smart_care { format_bytes(s.smart_care_reclaimable()) } else { "" })
                 draw_nav_row(s, p, mut v, .Cleanup, "⌘2", if s.has_junk_scan { format_bytes(s.junk.total_bytes) } else { "" })
@@ -55,7 +41,7 @@ pub fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             draw_h_rule(mut v, "sb_rule_1", p)
 
             // Safety Dry Run Toggle
-            v.col("safety_dock", ui.Box { w: .Fill, gap: 5.0f32, pad: ui.Insets.xy(6.0f32, 2.0f32) }) { mut v =>
+            v.col("safety_dock", ui.Box { w: .Fill, gap: SP_1, pad: ui.Insets.xy(SP_2, 0.0f32) }) { mut v =>
                 draw_toggle_row(
                     mut v,
                     "dry_sw",
@@ -66,7 +52,7 @@ pub fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 )
                 let note_st = v.style(ui.Style {
                     color: .Some(if s.dry_run { p.warn } else { p.ok }),
-                    font: ui.Font { size_pt: 10.5f32, face: ui.FACE_REGULAR, explicit_face: true },
+                    font: ui.Font { size_pt: FS_XS, face: ui.FACE_SEMIBOLD, explicit_face: true },
                 })
                 v.text(
                     "dry_sub",
@@ -82,30 +68,36 @@ pub fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             draw_h_rule(mut v, "sb_rule_2", p)
 
             // Macintosh HD Compact Storage Gauge
-            v.col("disk_dock", ui.Box { w: .Fill, gap: 6.0f32, pad: ui.Insets.xy(6.0f32, 2.0f32) }) { mut v =>
+            v.col("disk_dock", ui.Box { w: .Fill, gap: SP_2, pad: ui.Insets.xy(SP_2, 0.0f32) }) { mut v =>
                 v.row("disk_top", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
-                    let l_st = st_heading(mut v, p, 11.5f32)
-                    let f_st = st_mono(mut v, 11.0f32, p.ink_secondary)
+                    let l_st = st_heading(mut v, p, FS_SM)
+                    let f_st = st_mono(mut v, FS_XS, p.ink_secondary)
                     v.text_box("dl", "Macintosh HD", .Hug, .Hug, l_st)
                     v.text_box("df", "${format_bytes(s.perf.disk.free_bytes)} free", .Hug, .Hug, f_st)
                 }
                 let ratio = safe_ratio(s.perf.disk.used_bytes, s.perf.disk.total_bytes)
                 let bar_col = if ratio > 0.90f32 { p.danger } else if ratio > 0.78f32 { p.warn } else { p.accent }
-                draw_slim_bar(mut v, "disk_bar", p, ratio, 188.0f32, bar_col)
+                draw_slim_bar(mut v, "disk_bar", p, ratio, 192.0f32, bar_col)
 
                 if s.full_disk_access {
-                    v.row("fda_ok", ui.Box { w: .Fill, gap: 6.0f32, align: .Center, pad: ui.Insets { top: 2.0f32 } }) { mut v =>
-                        draw_sf_symbol(mut v, "ic", "checkmark.shield.fill", 13.0f32, 11.5f32, p.ok)
-                        let t = st_muted(mut v, p, 10.5f32)
+                    v.row("fda_ok", ui.Box { w: .Fill, h: .Fixed { pt: 28.0f32 }, gap: SP_2, align: .Center }) { mut v =>
+                        draw_sf_symbol(mut v, "ic", "checkmark.shield.fill", 14.0f32, 12.0f32, p.ok)
+                        let t = st_muted(mut v, p, FS_XS)
                         v.text_box("t", "Full Disk Access active", .Fill, .Hug, t)
                     }
                 } else {
-                    v.row("fda_req_row", ui.Box { w: .Fill, gap: 6.0f32, align: .Center, pad: ui.Insets { top: 2.0f32 } }) { mut v =>
+                    let fda_st = v.style(ui.Style {
+                        hover_bg: .Some(p.hover),
+                        radius: RAD_MD,
+                        corners: .Rounded,
+                        pad: ui.Insets.xy(SP_1, 0.0f32),
+                    })
+                    v.row("fda_req_row", ui.Box { w: .Fill, h: .Fixed { pt: 28.0f32 }, gap: SP_2, align: .Center, style: fda_st }) { mut v =>
                         v.on_click(Msg.OpenFullDiskAccess)
-                        draw_sf_symbol(mut v, "ic", "exclamationmark.triangle.fill", 13.0f32, 11.5f32, p.warn)
+                        draw_sf_symbol(mut v, "ic", "exclamationmark.triangle.fill", 14.0f32, 12.0f32, p.warn)
                         let t_st = v.style(ui.Style {
                             color: .Some(p.warn),
-                            font: ui.Font { size_pt: 11.0f32, face: ui.FACE_MEDIUM, explicit_face: true },
+                            font: ui.Font { size_pt: FS_XS, face: ui.FACE_SEMIBOLD, explicit_face: true },
                         })
                         v.text_box("t", "Grant Full Disk Access", .Fill, .Hug, t_st)
                     }
@@ -123,29 +115,47 @@ priv fn draw_nav_row(s: AppState, p: Palette, mut v: ui.View<Msg>, tab: NavTab, 
         bg: .Some(if active { p.selected } else { ui.Color.clear() }),
         hover_bg: .Some(if active { p.selected } else { p.hover }),
         pressed_bg: .Some(p.selected),
-        radius: 6.0f32,
+        radius: RAD_MD,
         corners: .Rounded,
-        pad: ui.Insets.xy(8.0f32, 6.0f32),
+        pad: ui.Insets.xy(SP_2, SP_2),
     })
 
     let key = "nav_${tab.title()}"
-    v.row(key, ui.Box { w: .Fill, gap: 9.0f32, align: .Center, style: row_st }) { mut v =>
+    v.row(key, ui.Box { w: .Fill, gap: SP_2, align: .Center, style: row_st }) { mut v =>
         v.on_click(Msg.SelectTab { tab })
+
+        // Non-color active indicator bar + color + weight contrast
+        let ind_st = v.style(ui.Style {
+            bg: .Some(if active { p.accent } else { ui.Color.clear() }),
+            radius: 1.5f32,
+            corners: .Capsule,
+        })
+        v.rect("ind", ui.Box { w: .Fixed { pt: 3.0f32 }, h: .Fixed { pt: 14.0f32 }, style: ind_st })
 
         let ic_col = if active { p.accent } else { p.ink_secondary }
         draw_nav_icon(mut v, "ic", tab, ic_col)
 
         let lbl_st = v.style(ui.Style {
             color: .Some(if active { if p.dark { p.ink_primary } else { p.accent } } else { p.ink_primary }),
-            font: ui.Font { size_pt: 12.5f32, face: if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, explicit_face: true },
+            font: ui.Font { size_pt: FS_BASE, face: if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, explicit_face: true },
         })
         v.text_box("lbl", tab.title(), .Fill, .Hug, lbl_st)
 
         if !metric.is_empty() {
-            let m_st = st_mono(mut v, 10.5f32, if active { p.accent } else { p.ink_muted })
+            let m_col = if active {
+                if p.dark { p.ink_primary } else { p.accent }
+            } else {
+                p.ink_muted
+            }
+            let m_st = st_mono(mut v, FS_XS, m_col)
             v.text_box("m", metric, .Hug, .Hug, m_st)
         } else {
-            let sc_st = st_mono(mut v, 10.0f32, p.ink_muted)
+            let sc_col = if active {
+                if p.dark { p.ink_secondary } else { p.accent }
+            } else {
+                p.ink_muted
+            }
+            let sc_st = st_mono(mut v, FS_XS, sc_col)
             v.text_box("sc", shortcut, .Hug, .Hug, sc_st)
         }
     }

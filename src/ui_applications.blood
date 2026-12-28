@@ -5,93 +5,136 @@ pub fn draw_applications(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     v.col("apps_root", ui.Box { w: .Fill, h: .Fill, gap: 0.0f32 }) { mut v =>
         v.col("apps_hdr", ui.Box {
             w: .Fill,
-            gap: 10.0f32,
-            pad: ui.Insets { left: 24.0f32, top: 16.0f32, right: 24.0f32, bottom: 12.0f32 },
+            gap: SP_3,
+            pad: ui.Insets { left: SP_6, top: SP_4, right: SP_6, bottom: SP_3 },
         }) { mut v =>
             v.row("top", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
-                v.col("titles", ui.Box { w: .Hug, gap: 2.0f32 }) { mut v =>
-                    let h = st_title(mut v, p, 18.0f32)
-                    let sub = st_muted(mut v, p, 11.5f32)
+                v.col("titles", ui.Box { w: .Hug, gap: SP_1 }) { mut v =>
+                    let h = st_title(mut v, p, FS_LG)
+                    let sub = st_muted(mut v, p, FS_SM)
                     v.text_box("h", "Applications", .Hug, .Hug, h)
                     let line = if s.has_apps_scan {
-                        "${s.apps.apps.len()} installed (${format_bytes(s.apps.total_apps_bytes)}) · ${s.apps.universal_count} Universal (${format_bytes(s.apps.total_universal_x86_bytes)} x86_64) · ${format_bytes(s.apps.total_leftovers_bytes)} leftovers"
+                        "${s.apps.apps.len()} installed (${format_bytes(s.apps.total_apps_bytes)}) · ${s.apps.universal_count} Universal (${format_bytes(s.apps.total_universal_x86_bytes)} Intel) · ${format_bytes(s.apps.total_leftovers_bytes)} leftovers"
                     } else {
-                        "Bundle uninstaller, ~/Library leftovers & Mach-O Universal Binary inspection"
+                        "Complete app uninstaller, ~/Library leftovers & Apple Silicon compatibility"
                     }
                     v.text_box("sub", line, .Hug, .Hug, sub)
                 }
-                v.row("acts", ui.Box { w: .Hug, gap: 8.0f32, align: .Center }) { mut v =>
+                v.row("acts", ui.Box { w: .Hug, gap: SP_2, align: .Center }) { mut v =>
                     if s.is_scanning {
-                        let stop = st_btn_danger(mut v, p)
-                        v.button_box("stop", "Stop Scan", .Hug, .Hug, stop, Msg.CancelScan)
-                    } else {
-                        let scan = if s.has_apps_scan { st_btn_secondary(mut v, p) } else { st_btn_primary(mut v, p) }
-                        v.button_box("scan", if s.has_apps_scan { "Rescan" } else { "Scan Apps  ⌘R" }, .Hug, .Hug, scan, Msg.StartAppsScan)
+                        draw_button(mut v, "stop", p, "Stop Scan", .Secondary, .Danger, Msg.CancelScan)
+                    } else if s.has_apps_scan {
+                        draw_button(mut v, "scan", p, "Rescan", .Secondary, .Neutral, Msg.StartAppsScan)
                     }
                 }
             }
 
             if s.has_apps_scan {
-                v.row("filters", ui.Box { w: .Hug, gap: 4.0f32, align: .Center }) { mut v =>
+                let arm_count: u64 = 0
+                let with_lf_count: u64 = 0
+                for a in s.apps.apps {
+                    if a.arch is .AppleSilicon { arm_count += 1 }
+                    if !a.leftovers.is_empty() { with_lf_count += 1 }
+                }
+                v.row("filters", ui.Box { w: .Hug, gap: SP_1, align: .Center }) { mut v =>
                     draw_app_filter_tab(s, p, mut v, .All, "All (${s.apps.apps.len()})")
                     draw_app_filter_tab(s, p, mut v, .Universal, "Universal (${s.apps.universal_count})")
-                    draw_app_filter_tab(s, p, mut v, .AppleSilicon, "Apple Silicon")
+                    draw_app_filter_tab(s, p, mut v, .AppleSilicon, "Apple Silicon ($arm_count)")
                     draw_app_filter_tab(s, p, mut v, .Intel, "Intel (${s.apps.intel_count})")
-                    draw_app_filter_tab(s, p, mut v, .WithLeftovers, "Has Leftovers")
+                    draw_app_filter_tab(s, p, mut v, .WithLeftovers, "Has Leftovers ($with_lf_count)")
                 }
             }
         }
         draw_h_rule(mut v, "apps_hdr_rule", p)
 
         if !s.has_apps_scan {
-            v.col("apps_empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 12.0f32 }) { mut v =>
-                if s.is_scanning {
-                    let h = st_heading(mut v, p, 14.5f32)
+            if s.is_scanning {
+                v.col("apps_scan", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: SP_3 }) { mut v =>
+                    let h = st_heading(mut v, p, FS_MD)
                     v.text_box("h", s.scan_label, .Hug, .Hug, h)
                     draw_slim_bar(mut v, "p", p, s.scan_progress, 280.0f32, p.accent)
-                } else {
-                    draw_sf_symbol(mut v, "ic", "square.grid.2x2", 36.0f32, 28.0f32, p.ink_muted)
-                    let h = st_title(mut v, p, 16.0f32)
-                    let m = st_muted(mut v, p, 12.5f32)
-                    v.text_box("h", "Audit installed applications and ~/Library leftovers", .Hug, .Hug, h)
-                    v.text_box("m", "Reads Info.plist and parses Mach-O binary headers directly via Blood binfmt.", .Hug, .Hug, m)
-                    let btn = st_btn_primary(mut v, p)
-                    v.button_box("go", "Scan Applications", .Hug, .Hug, btn, Msg.StartAppsScan)
                 }
+            } else {
+                draw_empty_state_cta(
+                    mut v,
+                    "apps_empty",
+                    p,
+                    .FirstUse,
+                    EmptyCopy {
+                        symbol: "square.grid.2x2",
+                        title: "Audit installed applications and ~/Library leftovers",
+                        detail: "Finds installed apps, hidden ~/Library support files, and Universal or Intel binaries.",
+                    },
+                    "Scan Applications  ⌘R",
+                    .Primary,
+                    Msg.StartAppsScan,
+                )
             }
+            return
+        }
+
+        // Count visible apps matching active filter (supports explicit ZeroFilter empty state)
+        let match_count: u64 = 0
+        for app in s.apps.apps {
+            if app_matches_filter(app, s.apps_filter) {
+                match_count += 1
+            }
+        }
+
+        if match_count == 0 {
+            let filter_name = app_filter_label(s.apps_filter)
+            draw_empty_state_cta(
+                mut v,
+                "apps_zero_filter",
+                p,
+                .ZeroFilter,
+                EmptyCopy {
+                    symbol: "line.3.horizontal.decrease.circle",
+                    title: "No $filter_name applications found",
+                    detail: "None of your ${s.apps.apps.len()} scanned apps match the active \"$filter_name\" filter.",
+                },
+                "Reset Filter",
+                .Secondary,
+                Msg.SelectAppFilter { filter: .All },
+            )
             return
         }
 
         v.row("apps_split", ui.Box { w: .Fill, h: .Fill, gap: 0.0f32 }) { mut v =>
             v.scroll("apps_list_scroll", ui.Box { w: .Fixed { pt: 312.0f32 }, h: .Fill }) { mut v =>
-                v.col("apps_list", ui.Box { w: .Fill, gap: 2.0f32, pad: ui.Insets.all(10.0f32) }) { mut v =>
+                v.col("apps_list", ui.Box { w: .Fill, gap: SP_1, pad: ui.Insets.all(SP_2) }) { mut v =>
                     for ai in 0..s.apps.apps.len() {
                         let app = s.apps.apps[ai]
                         if !app_matches_filter(app, s.apps_filter) { continue }
                         let is_sel = s.selected_app_idx == ai
                         let r_st = st_table_row(mut v, p, is_sel)
 
-                        v.row("app_$ai", ui.Box { w: .Fill, gap: 10.0f32, align: .Center, pad: ui.Insets.xy(10.0f32, 8.0f32), style: r_st }) { mut v =>
+                        v.row("app_$ai", ui.Box { w: .Fill, gap: SP_2, align: .Center, pad: ui.Insets.xy(SP_2, SP_2), style: r_st }) { mut v =>
                             v.on_click(Msg.SelectApp { idx: ai })
                             draw_macos_file_icon(mut v, "ic", app.path, 28.0f32)
                             v.col("meta", ui.Box { w: .Fill, gap: 2.0f32 }) { mut v =>
-                                v.row("r1", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, gap: 6.0f32 }) { mut v =>
-                                    let n = st_heading(mut v, p, 12.5f32)
-                                    let sz = st_mono_right(mut v, 11.5f32, p.ink_primary)
+                                v.row("r1", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, gap: SP_2 }) { mut v =>
+                                    let n = st_heading(mut v, p, FS_BASE)
+                                    let sz = st_mono_right(mut v, FS_SM, p.ink_primary)
                                     v.text_box("n", truncate_middle(app.name, 20), .Fill, .Hug, n)
                                     v.text_box("sz", format_bytes(app.total_bytes()), .Hug, .Hug, sz)
                                 }
-                                v.row("r2", ui.Box { w: .Hug, gap: 6.0f32, align: .Center }) { mut v =>
+                                v.row("r2", ui.Box { w: .Hug, gap: SP_1, align: .Center }) { mut v =>
                                     let arch_st = v.style(ui.Style {
                                         color: .Some(if is_sel { p.ink_secondary } else { p.ink_muted }),
-                                        font: ui.Font { size_pt: 10.5f32, face: ui.FACE_REGULAR, explicit_face: true },
+                                        font: ui.Font { size_pt: FS_XS, face: ui.FACE_REGULAR, explicit_face: true },
                                     })
                                     v.text_box("a", app.arch.label(), .Hug, .Hug, arch_st)
                                     if app.is_running {
                                         draw_inline_tag(mut v, "run", p, "Running", p.warn)
                                     }
                                     if !app.leftovers.is_empty() {
-                                        v.text_box("lf", "+${app.leftovers.len()}", .Hug, .Hug, arch_st)
+                                        let lf_lbl = if app.leftovers.len() == 1 {
+                                            "1 leftover"
+                                        } else {
+                                            "${app.leftovers.len()} leftovers"
+                                        }
+                                        v.text_box("lf", "· $lf_lbl", .Hug, .Hug, arch_st)
                                     }
                                 }
                             }
@@ -112,82 +155,89 @@ pub fn draw_applications(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         w: .Fill,
                         justify: .SpaceBetween,
                         align: .Center,
-                        pad: ui.Insets.xy(22.0f32, 16.0f32),
+                        pad: ui.Insets.xy(SP_6, SP_4),
                     }) { mut v =>
-                        v.row("d_id", ui.Box { w: .Hug, gap: 12.0f32, align: .Center }) { mut v =>
+                        v.row("d_id", ui.Box { w: .Hug, gap: SP_3, align: .Center }) { mut v =>
                             draw_macos_file_icon(mut v, "ic_big", app.path, 40.0f32)
                             v.col("d_t", ui.Box { w: .Hug, gap: 2.0f32 }) { mut v =>
-                                let h = st_title(mut v, p, 17.0f32)
-                                let b = st_mono(mut v, 11.0f32, p.ink_muted)
+                                let h = st_title(mut v, p, FS_LG)
+                                let b = st_mono(mut v, FS_XS, p.ink_muted)
                                 let ver_s = if app.version.is_empty() { "" } else { "  ${app.version}" }
                                 v.text_box("h", "${app.name}$ver_s", .Hug, .Hug, h)
                                 let bid_s = if app.bundle_id.is_empty() { app.path } else { "${app.bundle_id}  ·  ${app.path}" }
-                                v.text_box("b", truncate_middle(bid_s, 58), .Hug, .Hug, b)
+                                v.text_box("b", truncate_middle(bid_s, 56), .Hug, .Hug, b)
                             }
                         }
-                        let rev = st_btn_secondary(mut v, p)
-                        v.button_box("rev_app", "Reveal in Finder", .Hug, .Hug, rev, Msg.RevealSelectedApp)
+                        draw_button(mut v, "rev_app", p, "Reveal in Finder", .Secondary, .Neutral, Msg.RevealSelectedApp)
                     }
                     draw_h_rule(mut v, "ad_r1", p)
 
                     v.row("d_stats", ui.Box { w: .Fill, gap: 0.0f32 }) { mut v =>
-                        draw_inline_stat(mut v, "st_b", p, "APP BUNDLE", format_bytes(app.bundle_bytes), p.ink_primary)
+                        draw_inline_stat(mut v, "st_b", p, "App bundle", format_bytes(app.bundle_bytes), p.ink_primary)
                         draw_v_rule(mut v, "sv1", p)
-                        draw_inline_stat(mut v, "st_l", p, "LIBRARY LEFTOVERS", format_bytes(app.leftovers_bytes), if app.leftovers_bytes > 0 { p.accent } else { p.ink_secondary })
+                        draw_inline_stat(mut v, "st_l", p, "Library leftovers", format_bytes(app.leftovers_bytes), if app.leftovers_bytes > 0 { p.accent } else { p.ink_secondary })
                         draw_v_rule(mut v, "sv2", p)
                         let arch_val = if app.arch is .Universal {
-                            "Universal (${format_bytes(app.x86_slice_bytes)} x86)"
+                            "Universal (${format_bytes(app.x86_slice_bytes)} Intel)"
                         } else {
                             app.arch.label()
                         }
-                        draw_inline_stat(mut v, "st_a", p, "MACH-O BINARY", arch_val, p.ink_primary)
+                        draw_inline_stat(mut v, "st_a", p, "Architecture", arch_val, p.ink_primary)
                     }
                     draw_h_rule(mut v, "ad_r2", p)
 
                     if app.is_running {
                         let w_st = v.style(ui.Style {
                             bg: .Some(p.warn.with_alpha(0.10f32)),
-                            pad: ui.Insets.xy(22.0f32, 9.0f32),
+                            pad: ui.Insets.xy(SP_6, SP_2),
                         })
-                        v.row("run_warn", ui.Box { w: .Fill, gap: 8.0f32, align: .Center, style: w_st }) { mut v =>
-                            draw_inline_tag(mut v, "wt", p, "RUNNING", p.warn)
-                            let t = st_body(mut v, p, 11.5f32)
+                        v.row("run_warn", ui.Box { w: .Fill, gap: SP_2, align: .Center, style: w_st }) { mut v =>
+                            draw_inline_tag(mut v, "wt", p, "Running", p.warn)
+                            let t = st_body(mut v, p, FS_SM)
                             v.text_box("wmsg", "Quit ${app.name} before uninstalling so macOS releases open file locks.", .Fill, .Hug, t)
                         }
                         draw_h_rule(mut v, "ad_rw", p)
                     }
 
-                    v.row("lf_col_h", ui.Box { w: .Fill, gap: 10.0f32, align: .Center, pad: ui.Insets.xy(22.0f32, 9.0f32) }) { mut v =>
+                    v.row("lf_col_h", ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_6, SP_2) }) { mut v =>
                         let ch = st_col_header(mut v, p)
                         let chr = st_col_header_right(mut v, p)
-                        v.text_box("c1", "ASSOCIATED ~/LIBRARY FILES (${app.leftovers.len()})", .Fill, .Hug, ch)
-                        v.text_box("c2", "", .Fixed { pt: 54.0f32 }, .Hug, chr)
-                        v.text_box("c3", "SIZE", .Fixed { pt: 72.0f32 }, .Hug, chr)
+                        v.text_box("c1", "Associated ~/Library files (${app.leftovers.len()})", .Fill, .Hug, ch)
+                        v.text_box("c2", "", .Fixed { pt: 64.0f32 }, .Hug, chr)
+                        v.text_box("c3", "Size", .Fixed { pt: 76.0f32 }, .Hug, chr)
                     }
                     draw_h_rule_subtle(mut v, "ad_r3", p)
 
                     if app.leftovers.is_empty() {
-                        v.col("lf_none", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                            let m = st_muted(mut v, p, 12.5f32)
-                            v.text_box("m", "No Preferences, Caches, or Application Support leftovers found.", .Hug, .Hug, m)
-                        }
+                        draw_empty_state(
+                            mut v,
+                            "lf_none",
+                            p,
+                            .AllClear,
+                            EmptyCopy {
+                                symbol: "checkmark.circle.fill",
+                                title: "No ~/Library leftovers found",
+                                detail: "No Preferences, Caches, or Application Support files are linked to ${app.name}.",
+                            },
+                        )
                     } else {
                         v.scroll("lf_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                            v.col("lf_rows", ui.Box { w: .Fill, gap: 0.0f32, pad: ui.Insets.xy(14.0f32, 4.0f32) }) { mut v =>
+                            v.col("lf_rows", ui.Box { w: .Fill, gap: 0.0f32, pad: ui.Insets.xy(SP_4, SP_1) }) { mut v =>
                                 for li in 0..app.leftovers.len() {
                                     let lf = app.leftovers[li]
                                     let r_st = st_table_row(mut v, p, false)
-                                    v.row("lf_$li", ui.Box { w: .Fill, gap: 10.0f32, align: .Center, pad: ui.Insets.xy(8.0f32, 8.0f32), style: r_st }) { mut v =>
+                                    v.row("lf_$li", ui.Box { w: .Fill, gap: SP_2, align: .Center, pad: ui.Insets.xy(SP_2, SP_2), style: r_st }) { mut v =>
                                         let cs: ui.kit.CheckState = if lf.selected { .Checked } else { .Unchecked }
                                         draw_checkbox(mut v, "c", p, cs, Msg.ToggleAppLeftover { app_idx, leftover_idx: li })
-                                        let lbl_st = st_muted(mut v, p, 11.0f32)
-                                        v.text_box("lbl", lf.label, .Fixed { pt: 82.0f32 }, .Hug, lbl_st)
-                                        let p_st = st_mono(mut v, 11.0f32, p.ink_secondary)
+                                        let lbl_st = st_muted(mut v, p, FS_XS)
+                                        v.text_box("lbl", lf.label, .Fixed { pt: 84.0f32 }, .Hug, lbl_st)
+                                        let p_st = st_mono(mut v, FS_XS, p.ink_secondary)
                                         v.text_box("p", truncate_middle(shorten_home(lf.path, s.home), 48), .Fill, .Hug, p_st)
-                                        let rev = st_btn_ghost(mut v, p)
-                                        v.button_box("rev", "Reveal", .Fixed { pt: 54.0f32 }, .Hug, rev, Msg.RevealAppLeftover { app_idx, leftover_idx: li })
-                                        let sz = st_mono_right(mut v, 11.5f32, p.ink_primary)
-                                        v.text_box("sz", format_bytes(lf.size_bytes), .Fixed { pt: 72.0f32 }, .Hug, sz)
+                                        v.row("rev_slot", ui.Box { w: .Fixed { pt: 64.0f32 }, justify: .End, align: .Center }) { mut v =>
+                                            draw_button(mut v, "rev", p, "Reveal", .Ghost, .Neutral, Msg.RevealAppLeftover { app_idx, leftover_idx: li })
+                                        }
+                                        let sz = st_mono_right(mut v, FS_SM, p.ink_primary)
+                                        v.text_box("sz", format_bytes(lf.size_bytes), .Fixed { pt: 76.0f32 }, .Hug, sz)
                                     }
                                     draw_h_rule_subtle(mut v, "lfr_$li", p)
                                 }
@@ -201,17 +251,16 @@ pub fn draw_applications(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         if lf.selected { sel_lf_bytes += lf.size_bytes }
                     }
                     let total_rm = app.bundle_bytes + sel_lf_bytes
-                    let foot_st = v.style(ui.Style { bg: .Some(p.panel), pad: ui.Insets.xy(22.0f32, 10.0f32) })
+                    let foot_st = v.style(ui.Style { bg: .Some(p.panel), pad: ui.Insets.xy(SP_6, SP_3) })
                     v.row("uninst_bar", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: foot_st }) { mut v =>
-                        let info = st_muted(mut v, p, 11.5f32)
+                        let info = st_muted(mut v, p, FS_SM)
                         v.text_box("info", "Bundle + selected leftovers: ${format_bytes(total_rm)}", .Hug, .Hug, info)
-                        let cta = st_btn_primary(mut v, p)
                         let lbl = if s.dry_run {
-                            "Preview Uninstall (${format_bytes(total_rm)})"
+                            "Preview Trash (${format_bytes(total_rm)})"
                         } else {
-                            "Uninstall to Trash (${format_bytes(total_rm)})"
+                            "Trash App (${format_bytes(total_rm)})"
                         }
-                        v.button_box("uninst", lbl, .Hug, .Hug, cta, Msg.RequestConfirm { action: .UninstallSelectedApp })
+                        draw_button(mut v, "uninst", p, lbl, .Primary, .Neutral, Msg.RequestConfirm { action: .UninstallSelectedApp })
                     }
                 }
             }
@@ -232,10 +281,20 @@ priv fn draw_app_filter_tab(s: AppState, p: Palette, mut v: ui.View<Msg>, filter
     v.button_box(k, label, .Hug, .Hug, st, Msg.SelectAppFilter { filter })
 }
 
+priv fn app_filter_label(filter: AppsFilter) -> str {
+    match filter {
+        .All => "All"
+        .Universal => "Universal"
+        .AppleSilicon => "Apple Silicon"
+        .Intel => "Intel"
+        .WithLeftovers => "With Leftovers"
+    }
+}
+
 priv fn draw_inline_stat(mut v: ui.View<Msg>, key: str, p: Palette, label: str, val: str, ink: ui.Color) {
-    v.col(key, ui.Box { w: .Fill, gap: 4.0f32, pad: ui.Insets.xy(18.0f32, 12.0f32) }) { mut v =>
+    v.col(key, ui.Box { w: .Fill, gap: SP_1, pad: ui.Insets.xy(SP_4, SP_3) }) { mut v =>
         let l = st_col_header(mut v, p)
-        let vv = st_mono(mut v, 13.5f32, ink)
+        let vv = st_mono(mut v, FS_MD, ink)
         v.text("l", label, l)
         v.text("v", val, vv)
     }
