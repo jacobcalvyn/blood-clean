@@ -1,0 +1,184 @@
+/// Safety-first path guardrails and audited Trash deletion for Blood Clean.
+/// Never performs raw recursive deletes on arbitrary paths; always validates against
+/// macOS system/SIP/sensitive-data denylists and moves items to Finder Trash by default.
+namespace blood_clean
+
+@derive(Copy, Eq)
+pub enum SafetyVerdict {
+    Allowed
+    BlockedSystemPath
+    BlockedHomeRoot
+    BlockedSensitiveData
+    BlockedInvalidPath
+}
+
+pub struct SafetyCheck {
+    pub verdict: SafetyVerdict
+    pub reason: str
+}
+
+pub struct CleanRecord {
+    pub path: str
+    pub bytes_freed: u64
+    pub dry_run: bool
+    pub ok: bool
+    pub message: str
+}
+
+pub fn SafetyCheck.is_allowed(c: SafetyCheck) -> bool {
+    c.verdict is .Allowed
+}
+
+/// Validates whether `path` may safely be moved to Trash by Blood Clean.
+pub fn validate_trash_target(path: str, home: str) -> SafetyCheck {
+    if path.is_empty() || path.byte(0) != '/' {
+        return SafetyCheck { verdict: .BlockedInvalidPath, reason: "Path must be absolute" }
+    }
+    if path.contains("/../") || path.ends_with("/..") || path == ".." {
+        return SafetyCheck { verdict: .BlockedInvalidPath, reason: "Parent traversal is not permitted" }
+    }
+
+    let norm = trim_trailing_slashes(path)
+    let norm_home = trim_trailing_slashes(home)
+
+    // Never allow deleting filesystem root or top-level OS/SIP directories.
+    if norm == "/"
+        || norm == "/System"
+        || norm.starts_with("/System/")
+        || norm == "/usr"
+        || norm.starts_with("/usr/")
+        || norm == "/bin"
+        || norm.starts_with("/bin/")
+        || norm == "/sbin"
+        || norm.starts_with("/sbin/")
+        || norm == "/etc"
+        || norm.starts_with("/etc/")
+        || norm == "/private/etc"
+        || norm.starts_with("/private/etc/")
+        || norm == "/Library"
+        || norm == "/Library/Apple"
+        || norm.starts_with("/Library/Apple/")
+        || norm == "/Library/SystemExtensions"
+        || norm.starts_with("/Library/SystemExtensions/")
+        || norm == "/Applications"
+        || norm == "/Applications/Utilities"
+        || norm.starts_with("/Applications/Utilities/")
+        || norm == "/Users"
+        || norm == "/Volumes"
+        || norm == "/dev"
+        || norm.starts_with("/dev/")
+    {
+        return SafetyCheck {
+            verdict: .BlockedSystemPath,
+            reason: "Protected macOS system directory cannot be modified",
+        }
+    }
+
+    // Never allow deleting the user's home directory or its top-level anchors.
+    if !norm_home.is_empty() {
+        if norm == norm_home
+            || norm == "$norm_home/Library"
+            || norm == "$norm_home/Library/Caches"
+            || norm == "$norm_home/Library/Logs"
+            || norm == "$norm_home/Library/Application Support"
+            || norm == "$norm_home/Library/Preferences"
+            || norm == "$norm_home/Library/Containers"
+            || norm == "$norm_home/Desktop"
+            || norm == "$norm_home/Documents"
+            || norm == "$norm_home/Downloads"
+            || norm == "$norm_home/Pictures"
+            || norm == "$norm_home/Movies"
+            || norm == "$norm_home/Music"
+            || norm == "$norm_home/Applications"
+            || norm == "$norm_home/.Trash"
+        {
+            return SafetyCheck {
+                verdict: .BlockedHomeRoot,
+                reason: "Top-level user folder cannot be removed directly",
+            }
+        }
+
+        // Sensitive credentials, keychains, crypto keys, and Blood toolchain data.
+        if norm == "$norm_home/.ssh"
+            || norm.starts_with("$norm_home/.ssh/")
+            || norm == "$norm_home/.gnupg"
+            || norm.starts_with("$norm_home/.gnupg/")
+            || norm == "$norm_home/.aws"
+            || norm.starts_with("$norm_home/.aws/")
+            || norm == "$norm_home/.kube"
+            || norm.starts_with("$norm_home/.kube/")
+            || norm == "$norm_home/.blood"
+            || norm.starts_with("$norm_home/.blood/")
+            || norm == "$norm_home/Library/Keychains"
+            || norm.starts_with("$norm_home/Library/Keychains/")
+            || norm == "$norm_home/Library/Cookies"
+            || norm.starts_with("$norm_home/Library/Cookies/")
+            || norm == "$norm_home/Library/Passwords"
+            || norm.starts_with("$norm_home/Library/Passwords/")
+        {
+            return SafetyCheck {
+                verdict: .BlockedSensitiveData,
+                reason: "Sensitive credentials or keychain directory is protected",
+            }
+        }
+    }
+
+    SafetyCheck { verdict: .Allowed, reason: "Safe to move to Trash" }
+}
+
+/// Validates and moves `path` to macOS Finder Trash (or simulates when `dry_run` is true).
+pub fn safe_trash_item(
+    path: str,
+    estimated_bytes: u64,
+    home: str,
+    dry_run: bool,
+) -> CleanRecord needs { MacUiSys } {
+    let check = validate_trash_target(path, home)
+    if !check.is_allowed() {
+        return CleanRecord {
+            path: path.clone(),
+            bytes_freed: 0,
+            dry_run,
+            ok: false,
+            message: check.reason,
+        }
+    }
+
+    if dry_run {
+        return CleanRecord {
+            path: path.clone(),
+            bytes_freed: estimated_bytes,
+            dry_run: true,
+            ok: true,
+            message: "Dry run — would move to Trash",
+        }
+    }
+
+    let outcome = trash_path_raw(path)
+    if outcome.ok {
+        CleanRecord {
+            path: path.clone(),
+            bytes_freed: estimated_bytes,
+            dry_run: false,
+            ok: true,
+            message: "Moved to Trash",
+        }
+    } else {
+        CleanRecord {
+            path: path.clone(),
+            bytes_freed: 0,
+            dry_run: false,
+            ok: false,
+            message: outcome.error,
+        }
+    }
+}
+
+priv fn trim_trailing_slashes(s: str) -> str {
+    let end = s.len()
+    while end > 1 && s.byte(end - 1) == '/' {
+        end -= 1
+    }
+    let slice: view str = s[0..end]
+    slice.to_owned()
+}

@@ -1,0 +1,192 @@
+/// Module 2 View: Cleanup / System Junk — Native macOS Aqua split pane & columnar table.
+namespace blood_clean
+
+pub fn draw_cleanup(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    v.col("cl_root", ui.Box { w: .Fill, h: .Fill, gap: 0.0f32 }) { mut v =>
+        v.row("cl_hdr", ui.Box {
+            w: .Fill,
+            justify: .SpaceBetween,
+            align: .Center,
+            pad: ui.Insets { left: 24.0f32, top: 16.0f32, right: 24.0f32, bottom: 14.0f32 },
+        }) { mut v =>
+            v.col("titles", ui.Box { w: .Hug, gap: 2.0f32 }) { mut v =>
+                let h = st_title(mut v, p, 18.0f32)
+                let sub = st_muted(mut v, p, 11.5f32)
+                v.text_box("h", "System Junk & Caches", .Hug, .Hug, h)
+                v.text_box("sub", "User caches, diagnostic logs, Xcode DerivedData, package caches & Trash", .Hug, .Hug, sub)
+            }
+            v.row("acts", ui.Box { w: .Hug, gap: 8.0f32, align: .Center }) { mut v =>
+                if s.has_junk_scan {
+                    let g1 = st_btn_ghost(mut v, p)
+                    let g2 = st_btn_ghost(mut v, p)
+                    v.button_box("sel_safe", "Select Safe", .Hug, .Hug, g1, Msg.SelectAllSafeJunk)
+                    v.button_box("desel", "Clear", .Hug, .Hug, g2, Msg.DeselectAllJunk)
+                }
+                if s.is_scanning {
+                    let stop = st_btn_danger(mut v, p)
+                    v.button_box("stop", "Stop Scan", .Hug, .Hug, stop, Msg.CancelScan)
+                } else {
+                    let scan = if s.has_junk_scan { st_btn_secondary(mut v, p) } else { st_btn_primary(mut v, p) }
+                    v.button_box("scan", if s.has_junk_scan { "Rescan" } else { "Scan Junk  ⌘R" }, .Hug, .Hug, scan, Msg.StartJunkScan)
+                }
+            }
+        }
+        draw_h_rule(mut v, "cl_hdr_rule", p)
+
+        if !s.has_junk_scan {
+            v.col("cl_empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 12.0f32 }) { mut v =>
+                if s.is_scanning {
+                    let h = st_heading(mut v, p, 14.5f32)
+                    v.text_box("h", s.scan_label, .Hug, .Hug, h)
+                    draw_slim_bar(mut v, "p", p, s.scan_progress, 280.0f32, p.accent)
+                } else {
+                    draw_sf_symbol(mut v, "ic", "trash", 36.0f32, 28.0f32, p.ink_muted)
+                    let h = st_title(mut v, p, 16.0f32)
+                    let m = st_muted(mut v, p, 12.5f32)
+                    v.text_box("h", "Scan user caches and developer artifacts", .Hug, .Hug, h)
+                    v.text_box("m", "Read-only inspection. Protected system folders and credentials are never touched.", .Hug, .Hug, m)
+                    let btn = st_btn_primary(mut v, p)
+                    v.button_box("go", "Scan System Junk", .Hug, .Hug, btn, Msg.StartJunkScan)
+                }
+            }
+            return
+        }
+
+        // Split Pane (clean white right sheet on Light Mode, deep panel on Dark Mode)
+        v.row("cl_split", ui.Box { w: .Fill, h: .Fill, gap: 0.0f32 }) { mut v =>
+            v.scroll("cl_cat_scroll", ui.Box { w: .Fixed { pt: 280.0f32 }, h: .Fill }) { mut v =>
+                v.col("cl_cats", ui.Box { w: .Fill, gap: 2.0f32, pad: ui.Insets.all(10.0f32) }) { mut v =>
+                    let ch = st_col_header(mut v, p)
+                    v.text("cat_h", "CATEGORIES", ch)
+                    v.spacer("sp", .Fill, .Fixed { pt: 4.0f32 })
+
+                    for ci in 0..s.junk.categories.len() {
+                        let cat = s.junk.categories[ci]
+                        let is_sel = s.selected_junk_cat == ci
+                        let sel_cnt = cat.selected_count()
+                        let cs: ui.kit.CheckState = if cat.items.is_empty() || sel_cnt == 0 {
+                            .Unchecked
+                        } else if sel_cnt == cat.items.len() {
+                            .Checked
+                        } else {
+                            .Indeterminate
+                        }
+                        let r_st = st_table_row(mut v, p, is_sel)
+                        v.col("cat_$ci", ui.Box { w: .Fill, gap: 3.0f32, pad: ui.Insets.xy(10.0f32, 9.0f32), style: r_st }) { mut v =>
+                            v.on_click(Msg.SelectJunkCategory { idx: ci })
+                            v.row("top", ui.Box { w: .Fill, gap: 9.0f32, align: .Center }) { mut v =>
+                                draw_checkbox(mut v, "chk", p, cs, Msg.ToggleJunkCategoryAll { idx: ci })
+                                let t_st = st_heading(mut v, p, 12.5f32)
+                                let sz = st_mono_right(mut v, 11.5f32, if cat.total_bytes > 0 { p.ink_primary } else { p.ink_muted })
+                                v.text_box("t", truncate_middle(cat.title, 24), .Fill, .Hug, t_st)
+                                v.text_box("sz", format_bytes(cat.total_bytes), .Hug, .Hug, sz)
+                            }
+                            v.row("bot", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, pad: ui.Insets { left: 25.0f32 } }) { mut v =>
+                                let m = v.style(ui.Style {
+                                    color: .Some(if is_sel { p.ink_secondary } else { p.ink_muted }),
+                                    font: ui.Font { size_pt: 10.5f32, face: ui.FACE_REGULAR, explicit_face: true },
+                                })
+                                v.text_box("cnt", "${cat.items.len()} items · ${format_bytes(cat.selected_bytes())} sel", .Fill, .Hug, m)
+                                if cat.risk is .Review {
+                                    draw_inline_tag(mut v, "rev", p, "Review", p.warn)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            draw_v_rule(mut v, "cl_v_div", p)
+
+            let det_bg = v.style(ui.Style { bg: .Some(p.panel) })
+            v.col("cl_detail", ui.Box { w: .Fill, h: .Fill, gap: 0.0f32, style: det_bg }) { mut v =>
+                if s.selected_junk_cat < s.junk.categories.len() {
+                    let cat_idx = s.selected_junk_cat
+                    let cat = s.junk.categories[cat_idx]
+
+                    v.row("det_hdr", ui.Box {
+                        w: .Fill,
+                        justify: .SpaceBetween,
+                        align: .Center,
+                        pad: ui.Insets.xy(20.0f32, 12.0f32),
+                    }) { mut v =>
+                        v.col("t", ui.Box { w: .Hug, gap: 2.0f32 }) { mut v =>
+                            let h = st_heading(mut v, p, 14.0f32)
+                            let sub = st_muted(mut v, p, 11.5f32)
+                            v.text_box("h", cat.title, .Hug, .Hug, h)
+                            v.text_box("sub", cat.subtitle, .Hug, .Hug, sub)
+                        }
+                        let tot = st_mono_right(mut v, 14.0f32, p.ink_primary)
+                        v.text_box("tot", format_bytes(cat.total_bytes), .Hug, .Hug, tot)
+                    }
+                    draw_h_rule(mut v, "det_h_rule", p)
+
+                    v.row("col_hdrs", ui.Box { w: .Fill, gap: 10.0f32, align: .Center, pad: ui.Insets.xy(20.0f32, 7.0f32) }) { mut v =>
+                        let ch = st_col_header(mut v, p)
+                        let chr = st_col_header_right(mut v, p)
+                        v.text_box("c1", "ITEM & PATH", .Fill, .Hug, ch)
+                        v.text_box("c2", "FILES", .Fixed { pt: 64.0f32 }, .Hug, chr)
+                        v.text_box("c3", "", .Fixed { pt: 54.0f32 }, .Hug, chr)
+                        v.text_box("c4", "SIZE", .Fixed { pt: 76.0f32 }, .Hug, chr)
+                    }
+                    draw_h_rule_subtle(mut v, "det_col_rule", p)
+
+                    if cat.items.is_empty() {
+                        v.col("cat_empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                            let m = st_muted(mut v, p, 12.5f32)
+                            v.text_box("m", "No reclaimable items in this category.", .Hug, .Hug, m)
+                        }
+                    } else {
+                        v.scroll("det_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                            v.col("det_rows", ui.Box { w: .Fill, gap: 0.0f32, pad: ui.Insets.xy(12.0f32, 4.0f32) }) { mut v =>
+                                for ii in 0..cat.items.len() {
+                                    let it = cat.items[ii]
+                                    let r_st = st_table_row(mut v, p, false)
+                                    v.row("it_$ii", ui.Box { w: .Fill, gap: 10.0f32, align: .Center, pad: ui.Insets.xy(8.0f32, 8.0f32), style: r_st }) { mut v =>
+                                        let cs: ui.kit.CheckState = if it.selected { .Checked } else { .Unchecked }
+                                        draw_checkbox(mut v, "c", p, cs, Msg.ToggleJunkItem { cat_idx, item_idx: ii })
+                                        draw_macos_file_icon(mut v, "ic", it.path, 18.0f32)
+                                        v.col("info", ui.Box { w: .Fill, gap: 1.0f32 }) { mut v =>
+                                            let n_st = st_heading(mut v, p, 12.5f32)
+                                            let p_st = st_muted(mut v, p, 10.5f32)
+                                            v.text("n", truncate_middle(it.name, 42), n_st)
+                                            let sp = truncate_middle(shorten_home(it.path, s.home), 54)
+                                            v.text("p", if it.note.is_empty() { sp } else { "$sp · ${it.note}" }, p_st)
+                                        }
+                                        let fc_st = st_mono_right(mut v, 11.0f32, p.ink_muted)
+                                        v.text_box("fc", format_count(it.file_count), .Fixed { pt: 64.0f32 }, .Hug, fc_st)
+                                        let rev_st = st_btn_ghost(mut v, p)
+                                        v.button_box("rev", "Reveal", .Fixed { pt: 54.0f32 }, .Hug, rev_st, Msg.RevealJunkItem { cat_idx, item_idx: ii })
+                                        let sz_st = st_mono_right(mut v, 12.0f32, p.ink_primary)
+                                        v.text_box("sz", format_bytes(it.size_bytes), .Fixed { pt: 76.0f32 }, .Hug, sz_st)
+                                    }
+                                    draw_h_rule_subtle(mut v, "ir_$ii", p)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        draw_h_rule(mut v, "cl_foot_rule", p)
+        let foot_st = v.style(ui.Style { bg: .Some(p.panel), pad: ui.Insets.xy(24.0f32, 10.0f32) })
+        v.row("cl_foot", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: foot_st }) { mut v =>
+            v.row("sum", ui.Box { w: .Hug, gap: 14.0f32, align: .Center }) { mut v =>
+                let sel_st = st_mono(mut v, 13.0f32, p.ink_primary)
+                let meta_st = st_muted(mut v, p, 11.5f32)
+                v.text_box("sel", "Selected: ${format_bytes(s.junk.selected_bytes)}", .Hug, .Hug, sel_st)
+                v.text_box("meta", "Total ${format_bytes(s.junk.total_bytes)} · ${s.junk.item_count} items · ${s.junk.elapsed_ms} ms", .Hug, .Hug, meta_st)
+            }
+            if s.junk.selected_bytes > 0 {
+                let cta = st_btn_primary(mut v, p)
+                let lbl = if s.dry_run {
+                    "Preview Clean (${format_bytes(s.junk.selected_bytes)})"
+                } else {
+                    "Move to Trash (${format_bytes(s.junk.selected_bytes)})"
+                }
+                v.button_box("clean_junk", lbl, .Hug, .Hug, cta, Msg.RequestConfirm { action: .CleanSelectedJunk })
+            }
+        }
+    }
+}

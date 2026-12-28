@@ -1,0 +1,245 @@
+/// Typed Blood wrapper over `native/macos_bridge.m`.
+namespace blood_clean
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct DiskStats {
+    pub total_bytes: u64 = 0
+    pub free_bytes: u64 = 0
+    pub available_important_bytes: u64 = 0
+    pub purgeable_bytes: u64 = 0
+    pub used_bytes: u64 = 0
+}
+
+@repr(C)
+pub struct SystemMetrics {
+    pub mem_total: u64 = 0
+    pub mem_used: u64 = 0
+    pub mem_wired: u64 = 0
+    pub mem_compressed: u64 = 0
+    pub mem_cached: u64 = 0
+    pub mem_free: u64 = 0
+    pub cpu_user_pct: f64 = 0.0
+    pub cpu_sys_pct: f64 = 0.0
+    pub cpu_idle_pct: f64 = 100.0
+    pub cpu_cores: u32 = 0
+    pub thermal_state: u32 = 0
+    pub uptime_secs: u64 = 0
+    pub battery_pct: i32 = -1
+    pub battery_charging: i32 = -1
+}
+
+@derive(Copy, Eq)
+pub struct LstatInfo {
+    pub allocated: u64 = 0
+    pub logical: u64 = 0
+    pub mtime_secs: u64 = 0
+    pub kind: u8 = 0
+}
+
+pub const KIND_OTHER: u8 = 0u8
+pub const KIND_FILE: u8 = 1u8
+pub const KIND_DIR: u8 = 2u8
+pub const KIND_SYMLINK: u8 = 3u8
+
+pub struct AppPlistMeta {
+    pub display_name: str
+    pub bundle_id: str
+    pub version: str
+    pub executable: str
+    pub min_os: str
+}
+
+pub struct ProcessRow {
+    pub pid: i32
+    pub rss_bytes: u64
+    pub cpu_ms: u64
+    pub threads: i32
+    pub name: str
+    pub path: str
+}
+
+pub struct TrashOutcome {
+    pub ok: bool
+    pub error: str = ""
+}
+
+/// Thread-safe POSIX, Mach, IOKit, and Foundation queries safe to invoke on background worker threads.
+pub shareable extern service MacSys {
+    @target(os = "macos")
+    fn now_epoch_secs() -> u64 = "bc_now_epoch_secs"
+
+    @target(os = "macos")
+    fn get_home_dir(mut out: [u8]) -> i32 = "bc_get_home_dir"
+
+    @target(os = "macos")
+    fn get_macos_info(mut out: [u8]) -> i32 = "bc_get_macos_info"
+
+    @target(os = "macos")
+    fn check_full_disk_access() -> i32 = "bc_check_full_disk_access"
+
+    @target(os = "macos")
+    fn get_disk_stats(mount_path: [u8], mut out: DiskStats) -> i32 = "bc_get_disk_stats"
+
+    @target(os = "macos")
+    fn get_system_metrics(mut out: SystemMetrics) -> i32 = "bc_get_system_metrics"
+
+    @target(os = "macos")
+    fn lstat_info(
+        path: [u8],
+        mut out_allocated: u64,
+        mut out_logical: u64,
+        mut out_mtime_secs: u64,
+        mut out_kind: u8,
+    ) -> i32 = "bc_lstat_info"
+
+    @target(os = "macos")
+    fn read_app_plist(app_path: [u8], mut out: [u8]) -> i32 = "bc_read_app_plist"
+
+    @target(os = "macos")
+    fn is_app_running(bundle_id: [u8]) -> i32 = "bc_is_app_running"
+
+    @target(os = "macos")
+    fn list_processes(mut out: [u8], max_items: u32) -> i32 = "bc_list_processes"
+}
+
+/// Main-thread AppKit / NSWorkspace / NSFileManager mutations (never reachable from background forks).
+pub extern service MacUiSys {
+    @target(os = "macos")
+    fn move_to_trash(path: [u8], mut err_buf: [u8], mut err_len: u64) -> i32 = "bc_move_to_trash"
+
+    @target(os = "macos")
+    fn empty_user_trash(mut err_buf: [u8], mut err_len: u64) -> i32 = "bc_empty_user_trash"
+
+    @target(os = "macos")
+    fn reveal_in_finder(path: [u8]) -> i32 = "bc_reveal_in_finder"
+
+    @target(os = "macos")
+    fn open_full_disk_access_settings() -> i32 = "bc_open_full_disk_access_settings"
+}
+
+pub fn now_epoch_secs() -> u64 needs { MacSys } {
+    MacSys.now_epoch_secs()
+}
+
+pub fn get_home_dir() -> str needs { MacSys } {
+    let buf: Vec<u8> = Vec.filled(1024, 0u8)
+    let n = MacSys.get_home_dir(mut buf)
+    if n <= 0 { return "" }
+    let len = n.to_u64()
+    std.text.from_utf8_lossy(buf.view_of()[0..len])
+}
+
+pub fn get_macos_info() -> str needs { MacSys } {
+    let buf: Vec<u8> = Vec.filled(256, 0u8)
+    let n = MacSys.get_macos_info(mut buf)
+    if n <= 0 { return "Apple Silicon · macOS" }
+    let len = n.to_u64()
+    std.text.from_utf8_lossy(buf.view_of()[0..len])
+}
+
+pub fn has_full_disk_access() -> bool needs { MacSys } {
+    MacSys.check_full_disk_access() != 0
+}
+
+pub fn open_full_disk_access_settings() -> bool needs { MacUiSys } {
+    MacUiSys.open_full_disk_access_settings() == 0
+}
+
+pub fn reveal_in_finder(path: str) -> bool needs { MacUiSys } {
+    MacUiSys.reveal_in_finder(path) == 0
+}
+
+pub fn get_disk_stats(mount_path: str) -> DiskStats needs { MacSys } {
+    let stats = DiskStats {}
+    let _ = MacSys.get_disk_stats(mount_path, mut stats)
+    stats
+}
+
+pub fn get_system_metrics() -> SystemMetrics needs { MacSys } {
+    let m = SystemMetrics {}
+    let _ = MacSys.get_system_metrics(mut m)
+    m
+}
+
+pub fn lstat_path(path: str) -> Option<LstatInfo> needs { MacSys } {
+    let allocated: u64 = 0
+    let logical: u64 = 0
+    let mtime_secs: u64 = 0
+    let kind: u8 = 0u8
+    let rc = MacSys.lstat_info(path, mut allocated, mut logical, mut mtime_secs, mut kind)
+    if rc != 0 { return .None }
+    .Some(LstatInfo { allocated, logical, mtime_secs, kind })
+}
+
+pub fn trash_path_raw(path: str) -> TrashOutcome needs { MacUiSys } {
+    let err_buf: Vec<u8> = Vec.filled(512, 0u8)
+    let err_len: u64 = 0
+    let rc = MacUiSys.move_to_trash(path, mut err_buf, mut err_len)
+    if rc == 0 {
+        TrashOutcome { ok: true, error: "" }
+    } else {
+        let bound = if err_len > err_buf.len() { err_buf.len() } else { err_len }
+        let msg = std.text.from_utf8_lossy(err_buf.view_of()[0..bound])
+        TrashOutcome { ok: false, error: msg }
+    }
+}
+
+pub fn empty_trash_raw() -> (i32, str) needs { MacUiSys } {
+    let err_buf: Vec<u8> = Vec.filled(512, 0u8)
+    let err_len: u64 = 0
+    let count = MacUiSys.empty_user_trash(mut err_buf, mut err_len)
+    let bound = if err_len > err_buf.len() { err_buf.len() } else { err_len }
+    let msg = if bound > 0 { std.text.from_utf8_lossy(err_buf.view_of()[0..bound]) } else { "" }
+    (count, msg)
+}
+
+pub fn is_app_running(bundle_id: str) -> bool needs { MacSys } {
+    if bundle_id.is_empty() { return false }
+    MacSys.is_app_running(bundle_id) != 0
+}
+
+pub fn read_app_plist(app_path: str) -> Option<AppPlistMeta> needs { MacSys } {
+    let buf: Vec<u8> = Vec.filled(2048, 0u8)
+    let n = MacSys.read_app_plist(app_path, mut buf)
+    if n <= 0 { return .None }
+    let len = n.to_u64()
+    let raw = std.text.from_utf8_lossy(buf.view_of()[0..len])
+    let parts = raw.split("\t")
+    if parts.len() < 5 { return .None }
+    .Some(AppPlistMeta {
+        display_name: parts[0].clone(),
+        bundle_id: parts[1].clone(),
+        version: parts[2].clone(),
+        executable: parts[3].clone(),
+        min_os: parts[4].clone(),
+    })
+}
+
+pub fn list_top_processes(max_items: u32) -> Vec<ProcessRow> needs { MacSys } {
+    let buf: Vec<u8> = Vec.filled(32768, 0u8)
+    let n = MacSys.list_processes(mut buf, max_items)
+    let out: Vec<ProcessRow> = []
+    if n <= 0 { return out }
+    let len = n.to_u64()
+    let raw = std.text.from_utf8_lossy(buf.view_of()[0..len])
+    let lines = raw.lines()
+    for line in lines {
+        if line.is_empty() { continue }
+        let cols = line.split("\t")
+        if cols.len() < 6 { continue }
+        let pid = (try std.num.parse_i64(cols[0])).ok() ?? 0
+        let rss = (try std.num.parse_u64(cols[1])).ok() ?? 0
+        let cpu_ms = (try std.num.parse_u64(cols[2])).ok() ?? 0
+        let threads = (try std.num.parse_i64(cols[3])).ok() ?? 0
+        out.push(ProcessRow {
+            pid: pid.to_i32(),
+            rss_bytes: rss,
+            cpu_ms,
+            threads: threads.to_i32(),
+            name: cols[4].clone(),
+            path: cols[5].clone(),
+        })
+    }
+    out
+}

@@ -1,0 +1,912 @@
+/// Blood Clean — Native macOS Metal desktop utility built with Blood (`pkg/ui` + `ui.app.Runner`).
+namespace blood_clean
+
+priv fn worker_thread_loop(
+    jobs: std.sync.Channel<ScanJob>,
+    home: str,
+    move mailbox: std.sync.Shared<std.sync.Mutex<WorkerMailbox>>,
+    move cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+) needs { std.sys.Fs, MacSys } {
+    defer std.sync.Shared.release_mutex(move mailbox)
+    defer std.sync.Shared.release_atomic(move cancel)
+
+    loop {
+        let next_job = try jobs.recv()
+        let .Ok(job) = next_job else { break }
+        execute_worker_job(move job, home, mailbox.share(), cancel.share())
+    }
+}
+
+priv fn shell_spec(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    let win_spec = ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.app.Size.new(1220.0f32, 780.0f32),
+            min: .Some(ui.app.Size.new(980.0f32, 640.0f32)),
+            toolbar: .Unified { sidebar_w: 226.0f32 },
+            close: .Close,
+        },
+        theme: ui_theme_of(s.dark_mode),
+        motion: .Full,
+    }
+    sh.window_with(ui.app.MAIN, "Blood Clean", win_spec)
+    sh.every("telemetry", std.time.millis(1500), Msg.TickTelemetry)
+    if s.is_scanning {
+        sh.every("scan_poll", std.time.millis(75), Msg.PollScan)
+        sh.frame()
+    }
+}
+
+priv fn draw_app(_win: ui.app.Main, s: AppState, mut v: ui.View<Msg>) {
+    let p = palette(s.dark_mode)
+    let root_bg = v.style(ui.Style { bg: .Some(p.canvas) })
+
+    v.stack("app_root", ui.Box { w: .Fill, h: .Fill, style: root_bg }) { mut v =>
+        // Native macOS keyboard shortcuts (Cmd+1..6, Cmd+R, Cmd+Shift+D for theme, Esc)
+        let cmd_mod = ui.Mods { cmd: true }
+        let cmd_shift_mod = ui.Mods { cmd: true, shift: true }
+        let no_mod = ui.Mods {}
+        v.key(.Char { ch: '1' }, cmd_mod, Msg.SelectTab { tab: .SmartCare })
+        v.key(.Char { ch: '2' }, cmd_mod, Msg.SelectTab { tab: .Cleanup })
+        v.key(.Char { ch: '3' }, cmd_mod, Msg.SelectTab { tab: .SpaceLens })
+        v.key(.Char { ch: '4' }, cmd_mod, Msg.SelectTab { tab: .MyClutter })
+        v.key(.Char { ch: '5' }, cmd_mod, Msg.SelectTab { tab: .Applications })
+        v.key(.Char { ch: '6' }, cmd_mod, Msg.SelectTab { tab: .Performance })
+        v.key(.Char { ch: 'd' }, cmd_shift_mod, Msg.ToggleTheme)
+        let refresh_msg = match s.tab {
+            .SmartCare => Msg.StartSmartCare
+            .Cleanup => Msg.StartJunkScan
+            .SpaceLens => Msg.StartSpaceLens { preset: 0 }
+            .MyClutter => Msg.StartClutterScan
+            .Applications => Msg.StartAppsScan
+            .Performance => Msg.RefreshPerformance
+        }
+        v.key(.Char { ch: 'r' }, cmd_mod, refresh_msg)
+        if !(s.confirm is .None) {
+            v.key(.Escape, no_mod, Msg.CancelConfirm)
+        } else if s.is_scanning {
+            v.key(.Escape, no_mod, Msg.CancelScan)
+        }
+
+        v.row("main_split", ui.Box { w: .Fill, h: .Fill, gap: 0.0f32 }) { mut v =>
+            draw_sidebar(s, p, mut v)
+
+            v.col("content_pane", ui.Box { w: .Fill, h: .Fill, gap: 0.0f32 }) { mut v =>
+                if !s.banner_text.is_empty() {
+                    let b_col = if s.banner_is_error { p.danger } else if s.dry_run { p.warn } else { p.ok }
+                    let b_st = v.style(ui.Style {
+                        bg: .Some(b_col.with_alpha(if p.dark { 0.14f32 } else { 0.10f32 })),
+                        pad: ui.Insets.xy(20.0f32, 8.0f32),
+                    })
+                    v.row("top_banner", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: b_st }) { mut v =>
+                        let txt_st = st_body(mut v, p, 12.0f32)
+                        v.text_box("bt", s.banner_text, .Fill, .Hug, txt_st)
+                        let dis_st = st_btn_ghost(mut v, p)
+                        v.button_box("bd", "Dismiss", .Hug, .Hug, dis_st, Msg.DismissBanner)
+                    }
+                    draw_h_rule(mut v, "banner_rule", p)
+                }
+
+                match s.tab {
+                    .SmartCare => draw_smart_care(s, p, mut v)
+                    .Cleanup => draw_cleanup(s, p, mut v)
+                    .SpaceLens => draw_space_lens(s, p, mut v)
+                    .MyClutter => draw_clutter(s, p, mut v)
+                    .Applications => draw_applications(s, p, mut v)
+                    .Performance => draw_performance(s, p, mut v)
+                }
+            }
+        }
+
+        draw_confirm_dialog(s, p, mut v)
+    }
+}
+
+priv fn draw_confirm_dialog(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let open = !(s.confirm is .None)
+    let title = confirm_title(s)
+    let ui_th = ui_theme_of(s.dark_mode)
+    ui.kit.dialog(mut v, "confirm_dlg", open, title, ui_th, Msg.CancelConfirm) { mut v =>
+        v.col("dlg_body", ui.Box { w: .Fill, gap: 14.0f32 }) { mut v =>
+            let desc = st_body(mut v, p, 12.5f32)
+            v.text("d", confirm_description(s), desc)
+
+            let badge_lbl = if s.dry_run {
+                "Dry Run is active — no files will be modified on disk."
+            } else if s.confirm is .EmptyUserTrash {
+                "Permanent action — items in ~/.Trash cannot be restored after emptying."
+            } else {
+                "Safe Trash mode — items move to Finder Trash and can be restored anytime."
+            }
+            let tone: ui.kit.FeedbackTone = if s.dry_run {
+                .Info
+            } else if s.confirm is .EmptyUserTrash {
+                .Danger
+            } else {
+                .Ok
+            }
+            ui.kit.callout(mut v, "dlg_note", tone, "Safety Guardrail", badge_lbl, ui_th)
+
+            v.row("dlg_btns", ui.Box { w: .Fill, gap: 8.0f32, justify: .End }) { mut v =>
+                let c_st = st_btn_secondary(mut v, p)
+                let ok_st = if s.confirm is .EmptyUserTrash && !s.dry_run {
+                    st_btn_danger(mut v, p)
+                } else {
+                    st_btn_primary(mut v, p)
+                }
+                v.button_box("dlg_cancel", "Cancel", .Hug, .Hug, c_st, Msg.CancelConfirm)
+                v.button_box(
+                    "dlg_ok",
+                    if s.dry_run { "Run Dry Preview" } else if s.confirm is .EmptyUserTrash { "Empty Trash Now" } else { "Move to Trash" },
+                    .Hug,
+                    .Hug,
+                    ok_st,
+                    Msg.ExecuteConfirm,
+                )
+            }
+        }
+    }
+}
+
+priv fn confirm_title(s: AppState) -> str {
+    match s.confirm {
+        .None => ""
+        .CleanSmartCare => if s.dry_run { "Preview Smart Care Cleanup" } else { "Clean Smart Care Items?" }
+        .CleanSelectedJunk => if s.dry_run { "Preview Junk Cleanup" } else { "Move Selected Junk to Trash?" }
+        .CleanSelectedClutter => if s.dry_run { "Preview Clutter Cleanup" } else { "Move Selected Clutter to Trash?" }
+        .UninstallSelectedApp => if s.dry_run { "Preview App Uninstall" } else { "Uninstall Application to Trash?" }
+        .TrashSpaceEntry { .. } => if s.dry_run { "Preview Item Removal" } else { "Move Folder/File to Trash?" }
+        .TrashLaunchItem { .. } => if s.dry_run { "Preview LaunchAgent Removal" } else { "Move LaunchAgent to Trash?" }
+        .EmptyUserTrash => if s.dry_run { "Preview Empty Trash" } else { "Permanently Empty Trash?" }
+    }
+}
+
+priv fn confirm_description(s: AppState) -> str {
+    match s.confirm {
+        .None => ""
+        .CleanSmartCare => "Blood Clean will process selected System Junk (${format_bytes(s.junk.selected_bytes)}), redundant BLAKE3 duplicates, and selected Downloads installers."
+        .CleanSelectedJunk => "Selected System Junk totals ${format_bytes(s.junk.selected_bytes)}. Protected macOS system folders and credentials are always skipped."
+        .CleanSelectedClutter => "Selected clutter items total ${format_bytes(s.clutter.selected_bytes())}. Original copies marked 'Keep Original' remain untouched."
+        .UninstallSelectedApp => {
+            if s.selected_app_idx < s.apps.apps.len() {
+                let app = s.apps.apps[s.selected_app_idx]
+                "Target: ${app.name} (${format_bytes(app.bundle_bytes)}) plus selected ~/Library leftovers."
+            } else {
+                "No application selected."
+            }
+        }
+        .TrashSpaceEntry { idx } => {
+            if idx < s.space.entries.len() {
+                let ent = s.space.entries[idx]
+                "Target: ${shorten_home(ent.path, s.home)} (${format_bytes(ent.size_bytes)})."
+            } else {
+                "No entry selected."
+            }
+        }
+        .TrashLaunchItem { idx } => {
+            if idx < s.perf.launch_items.len() {
+                let it = s.perf.launch_items[idx]
+                "Target user LaunchAgent: ${shorten_home(it.path, s.home)}."
+            } else {
+                "No LaunchAgent selected."
+            }
+        }
+        .EmptyUserTrash => "This removes all unlocked files inside ~/.Trash."
+    }
+}
+
+priv fn queue_scan(mut s: AppState, move job: ScanJob, label: str) {
+    s.is_scanning = true
+    s.cancel_requested = false
+    s.scan_progress = 0.08f32
+    s.scan_label = label.clone()
+    s.pending_job = .Some(move job)
+}
+
+priv fn resolve_space_preset(home: str, preset: u64) -> str {
+    if preset == 0 {
+        home.clone()
+    } else if preset == 1 {
+        "$home/Library"
+    } else if preset == 2 {
+        "$home/Downloads"
+    } else if preset == 3 {
+        "$home/Documents"
+    } else if preset == 4 {
+        "/Applications"
+    } else {
+        home.clone()
+    }
+}
+
+priv fn remove_at_if_present<T>(mut v: Vec<T>, idx: u64) -> bool {
+    if idx >= v.len() { return false }
+    (try v.remove(idx)).is_ok()
+}
+
+priv fn execute_confirmed_action(mut s: AppState) needs { std.sys.Process, MacSys, MacUiSys } {
+    let act = s.confirm
+    s.confirm = .None
+
+    match act {
+        .None => return
+        .CleanSmartCare => {
+            let ok_cnt: u64 = 0
+            let fail_cnt: u64 = 0
+            let freed: u64 = 0
+
+            // 1. Selected Junk items
+            let (j_ok, j_fail, j_freed) = clean_selected_junk(mut s)
+            ok_cnt += j_ok
+            fail_cnt += j_fail
+            freed += j_freed
+
+            // 2. Selected Clutter items (duplicates + installers + large files)
+            let (c_ok, c_fail, c_freed) = clean_selected_clutter(mut s)
+            ok_cnt += c_ok
+            fail_cnt += c_fail
+            freed += c_freed
+
+            s.perf.disk = get_disk_stats("/")
+            s.banner_is_error = fail_cnt > 0 && ok_cnt == 0
+            s.banner_text = if s.dry_run {
+                "Dry Run complete: would move $ok_cnt item(s) to Trash (${format_bytes(freed)})."
+            } else {
+                "Smart Care cleaned $ok_cnt item(s) to Trash (${format_bytes(freed)})${if fail_cnt > 0 { " · $fail_cnt skipped" } else { "" }}."
+            }
+        }
+        .CleanSelectedJunk => {
+            let (ok_cnt, fail_cnt, freed) = clean_selected_junk(mut s)
+            s.perf.disk = get_disk_stats("/")
+            s.banner_is_error = fail_cnt > 0 && ok_cnt == 0
+            s.banner_text = if s.dry_run {
+                "Dry Run preview: would move $ok_cnt junk item(s) (${format_bytes(freed)}) to Trash."
+            } else {
+                "Moved $ok_cnt junk item(s) (${format_bytes(freed)}) to Finder Trash${if fail_cnt > 0 { " · $fail_cnt skipped" } else { "" }}."
+            }
+        }
+        .CleanSelectedClutter => {
+            let (ok_cnt, fail_cnt, freed) = clean_selected_clutter(mut s)
+            s.perf.disk = get_disk_stats("/")
+            s.banner_is_error = fail_cnt > 0 && ok_cnt == 0
+            s.banner_text = if s.dry_run {
+                "Dry Run preview: would move $ok_cnt clutter file(s) (${format_bytes(freed)}) to Trash."
+            } else {
+                "Moved $ok_cnt clutter file(s) (${format_bytes(freed)}) to Finder Trash${if fail_cnt > 0 { " · $fail_cnt skipped" } else { "" }}."
+            }
+        }
+        .UninstallSelectedApp => {
+            if s.selected_app_idx >= s.apps.apps.len() { return }
+            let idx = s.selected_app_idx
+            let app_name = s.apps.apps[idx].name.clone()
+            let app_path = s.apps.apps[idx].path.clone()
+            let app_size = s.apps.apps[idx].bundle_bytes
+            let dry = s.dry_run
+            let home = s.home.clone()
+
+            let ok_cnt: u64 = 0
+            let fail_cnt: u64 = 0
+            let freed: u64 = 0
+
+            let rec = safe_trash_item(app_path, app_size, home, dry)
+            if rec.ok {
+                ok_cnt += 1
+                freed += rec.bytes_freed
+            } else {
+                fail_cnt += 1
+            }
+            s.push_audit(move rec)
+
+            let lf_len = s.apps.apps[idx].leftovers.len()
+            for li in 0..lf_len {
+                if !s.apps.apps[idx].leftovers[li].selected { continue }
+                let lp = s.apps.apps[idx].leftovers[li].path.clone()
+                let ls = s.apps.apps[idx].leftovers[li].size_bytes
+                let lrec = safe_trash_item(lp, ls, home, dry)
+                if lrec.ok {
+                    ok_cnt += 1
+                    freed += lrec.bytes_freed
+                } else {
+                    fail_cnt += 1
+                }
+                s.push_audit(move lrec)
+            }
+
+            if !dry && ok_cnt > 0 {
+                let _ = remove_at_if_present(mut s.apps.apps, idx)
+                if s.selected_app_idx >= s.apps.apps.len() && !s.apps.apps.is_empty() {
+                    s.selected_app_idx = s.apps.apps.len() - 1
+                }
+            }
+            s.perf.disk = get_disk_stats("/")
+            s.banner_is_error = fail_cnt > 0 && ok_cnt == 0
+            s.banner_text = if dry {
+                "Dry Run preview: would uninstall $app_name + leftovers (${format_bytes(freed)})."
+            } else {
+                "Uninstalled $app_name ($ok_cnt item(s), ${format_bytes(freed)}) to Trash."
+            }
+        }
+        .TrashSpaceEntry { idx } => {
+            if idx >= s.space.entries.len() { return }
+            let path = s.space.entries[idx].path.clone()
+            let size = s.space.entries[idx].size_bytes
+            let name = s.space.entries[idx].name.clone()
+            let rec = safe_trash_item(path, size, s.home, s.dry_run)
+            let ok = rec.ok
+            let msg = rec.message.clone()
+            s.push_audit(move rec)
+            if ok && !s.dry_run {
+                let _ = remove_at_if_present(mut s.space.entries, idx)
+                s.space.bubbles = layout_space_bubbles(s.space.entries, 360.0f32, 320.0f32)
+                s.selected_space_idx = .None
+                s.perf.disk = get_disk_stats("/")
+            }
+            s.banner_is_error = !ok
+            s.banner_text = if ok {
+                if s.dry_run {
+                    "Dry Run preview: would move $name (${format_bytes(size)}) to Trash."
+                } else {
+                    "Moved $name (${format_bytes(size)}) to Finder Trash."
+                }
+            } else {
+                "Safety blocked / failed for $name: $msg"
+            }
+        }
+        .TrashLaunchItem { idx } => {
+            if idx >= s.perf.launch_items.len() { return }
+            let path = s.perf.launch_items[idx].path.clone()
+            let size = s.perf.launch_items[idx].size_bytes
+            let label = s.perf.launch_items[idx].label.clone()
+            let rec = safe_trash_item(path, size, s.home, s.dry_run)
+            let ok = rec.ok
+            let msg = rec.message.clone()
+            s.push_audit(move rec)
+            if ok && !s.dry_run {
+                let _ = remove_at_if_present(mut s.perf.launch_items, idx)
+            }
+            s.banner_is_error = !ok
+            s.banner_text = if ok {
+                if s.dry_run {
+                    "Dry Run preview: would move LaunchAgent $label to Trash."
+                } else {
+                    "Moved LaunchAgent $label to Finder Trash."
+                }
+            } else {
+                "Could not remove LaunchAgent $label: $msg"
+            }
+        }
+        .EmptyUserTrash => {
+            let res = run_maintenance_task(.EmptyTrash, s.dry_run)
+            s.banner_is_error = !res.ok
+            s.banner_text = "${res.task_name}: ${res.detail}"
+            s.last_maintenance = .Some(move res)
+            s.perf.disk = get_disk_stats("/")
+        }
+    }
+}
+
+priv fn clean_selected_junk(mut s: AppState) -> (u64, u64, u64) needs { MacUiSys } {
+    let ok_cnt: u64 = 0
+    let fail_cnt: u64 = 0
+    let freed: u64 = 0
+    let dry = s.dry_run
+    let home = s.home.clone()
+
+    for ci in 0..s.junk.categories.len() {
+        let kept: Vec<JunkItem> = []
+        let orig_items = std.mem.take(mut s.junk.categories[ci].items)
+        for item in move orig_items {
+            if !item.selected {
+                kept.push(move item)
+                continue
+            }
+            let rec = safe_trash_item(item.path, item.size_bytes, home, dry)
+            if rec.ok {
+                ok_cnt += 1
+                freed += rec.bytes_freed
+                s.push_audit(move rec)
+                if dry {
+                    kept.push(move item)
+                }
+            } else {
+                fail_cnt += 1
+                s.push_audit(move rec)
+                kept.push(move item)
+            }
+        }
+        s.junk.categories[ci].items = move kept
+    }
+    s.junk.recompute_totals()
+    (ok_cnt, fail_cnt, freed)
+}
+
+priv fn clean_selected_clutter(mut s: AppState) -> (u64, u64, u64) needs { MacUiSys } {
+    let ok_cnt: u64 = 0
+    let fail_cnt: u64 = 0
+    let freed: u64 = 0
+    let dry = s.dry_run
+    let home = s.home.clone()
+
+    // Large files
+    let kept_large: Vec<ClutterFile> = []
+    let orig_large = std.mem.take(mut s.clutter.large_files)
+    for f in move orig_large {
+        if !f.selected {
+            kept_large.push(move f)
+            continue
+        }
+        let rec = safe_trash_item(f.path, f.size_bytes, home, dry)
+        if rec.ok {
+            ok_cnt += 1
+            freed += rec.bytes_freed
+            s.push_audit(move rec)
+            if dry { kept_large.push(move f) }
+        } else {
+            fail_cnt += 1
+            s.push_audit(move rec)
+            kept_large.push(move f)
+        }
+    }
+    s.clutter.large_files = move kept_large
+
+    // Installers
+    let kept_inst: Vec<ClutterFile> = []
+    let orig_inst = std.mem.take(mut s.clutter.installers)
+    for f in move orig_inst {
+        if !f.selected {
+            kept_inst.push(move f)
+            continue
+        }
+        let rec = safe_trash_item(f.path, f.size_bytes, home, dry)
+        if rec.ok {
+            ok_cnt += 1
+            freed += rec.bytes_freed
+            s.push_audit(move rec)
+            if dry { kept_inst.push(move f) }
+        } else {
+            fail_cnt += 1
+            s.push_audit(move rec)
+            kept_inst.push(move f)
+        }
+    }
+    s.clutter.installers = move kept_inst
+
+    // Duplicate groups
+    let kept_groups: Vec<DuplicateGroup> = []
+    let orig_groups = std.mem.take(mut s.clutter.duplicate_groups)
+    for grp in move orig_groups {
+        let fsz = grp.file_size
+        let hshort = grp.hash_short.clone()
+        let kept_copies: Vec<DuplicateCopy> = []
+        for cp in move grp.copies {
+            if !cp.selected {
+                kept_copies.push(move cp)
+                continue
+            }
+            let rec = safe_trash_item(cp.path, fsz, home, dry)
+            if rec.ok {
+                ok_cnt += 1
+                freed += rec.bytes_freed
+                s.push_audit(move rec)
+                if dry { kept_copies.push(move cp) }
+            } else {
+                fail_cnt += 1
+                s.push_audit(move rec)
+                kept_copies.push(move cp)
+            }
+        }
+        if kept_copies.len() >= 2 {
+            let wasted = fsz * (kept_copies.len() - 1)
+            kept_groups.push(DuplicateGroup {
+                hash_short: move hshort,
+                file_size: fsz,
+                wasted_bytes: wasted,
+                copies: move kept_copies,
+            })
+        }
+    }
+    s.clutter.duplicate_groups = move kept_groups
+
+    // Recompute clutter summary counters
+    let tl: u64 = 0
+    for f in s.clutter.large_files { tl += f.size_bytes }
+    let ti: u64 = 0
+    for f in s.clutter.installers { ti += f.size_bytes }
+    let td: u64 = 0
+    for g in s.clutter.duplicate_groups { td += g.wasted_bytes }
+    s.clutter.total_large_bytes = tl
+    s.clutter.total_installer_bytes = ti
+    s.clutter.total_duplicate_wasted = td
+
+    (ok_cnt, fail_cnt, freed)
+}
+
+priv fn drain_mailbox(
+    mut s: AppState,
+    mailbox: std.sync.Shared<std.sync.Mutex<WorkerMailbox>>,
+) {
+    let drained: Vec<WorkerEvent> = []
+    let is_active = false
+    let lbl = ""
+    let pct = 0.0f32
+
+    mailbox.with_mutex { mut m =>
+        is_active = m.active
+        lbl = m.status_label.clone()
+        pct = m.progress_pct
+        drained = std.mem.take(mut m.events)
+    }
+
+    s.is_scanning = is_active
+    if !lbl.is_empty() { s.scan_label = move lbl }
+    s.scan_progress = pct
+
+    for ev in move drained {
+        match move ev {
+            .Progress { label, pct: p } => {
+                s.scan_label = move label
+                s.scan_progress = p
+            }
+            .JunkDone { report } => {
+                s.junk = move report
+                s.has_junk_scan = true
+                if s.selected_junk_cat >= s.junk.categories.len() {
+                    s.selected_junk_cat = 0
+                }
+            }
+            .SpaceDone { snapshot } => {
+                s.space = move snapshot
+                s.has_space_scan = true
+                s.selected_space_idx = .None
+            }
+            .ClutterDone { report } => {
+                s.clutter = move report
+                s.has_clutter_scan = true
+            }
+            .AppsDone { report } => {
+                s.apps = move report
+                s.has_apps_scan = true
+                s.selected_app_idx = 0
+            }
+            .SmartCareDone { junk, clutter, apps, perf } => {
+                s.junk = move junk
+                s.clutter = move clutter
+                s.apps = move apps
+                s.perf = move perf
+                s.has_junk_scan = true
+                s.has_clutter_scan = true
+                s.has_apps_scan = true
+                s.has_smart_care = true
+                s.selected_junk_cat = 0
+                s.selected_app_idx = 0
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, MacSys, MacUiSys } {
+        let home = get_home_dir()
+        let macos_info = get_macos_info()
+        let fda = has_full_disk_access()
+        let init_perf = sample_live_performance(home, true)
+
+        let start_tab: NavTab = .SmartCare
+        let auto_scan = false
+        let start_dark = false
+        let cli_args = std.os.args()
+        for a in cli_args {
+            if a == "--tab=cleanup" {
+                start_tab = .Cleanup
+            } else if a == "--tab=space" {
+                start_tab = .SpaceLens
+            } else if a == "--tab=clutter" {
+                start_tab = .MyClutter
+            } else if a == "--tab=apps" {
+                start_tab = .Applications
+            } else if a == "--tab=perf" {
+                start_tab = .Performance
+            } else if a == "--autoscan" {
+                auto_scan = true
+            } else if a == "--dark" {
+                start_dark = true
+            }
+        }
+
+        let state = AppState {
+            home: home.clone(),
+            macos_info,
+            full_disk_access: fda,
+            dark_mode: start_dark,
+            tab: start_tab,
+            perf: move init_perf,
+            space: SpaceLensSnapshot { root_path: home.clone() },
+        }
+
+        let mailbox = std.sync.Shared.new_mutex(WorkerMailbox {})
+        let cancel = std.sync.Shared.new_atomic(false)
+        let jobs = std.sync.Channel.new<ScanJob>(8)
+        defer std.sync.Shared.release_mutex(move mailbox)
+        defer std.sync.Shared.release_atomic(move cancel)
+        defer std.sync.Channel.release(move jobs)
+
+        // Optional synchronous startup scan when invoked with `--autoscan` (e.g., CLI snapshot checks).
+        if auto_scan {
+            match start_tab {
+                .SmartCare => {
+                    state.junk = scan_system_junk(home, cancel)
+                    state.has_junk_scan = true
+                    state.has_smart_care = true
+                }
+                .Cleanup => {
+                    state.junk = scan_system_junk(home, cancel)
+                    state.has_junk_scan = true
+                }
+                .SpaceLens => {
+                    state.space = scan_space_lens(home, cancel)
+                    state.has_space_scan = true
+                }
+                .MyClutter => {
+                    state.clutter = scan_my_clutter(home, cancel)
+                    state.has_clutter_scan = true
+                }
+                .Applications => {
+                    state.apps = scan_applications(home, cancel)
+                    state.has_apps_scan = true
+                }
+                .Performance => ()
+            }
+        }
+
+        scope {
+            let worker = fork {
+                worker_thread_loop(jobs, home.clone(), mailbox.share(), cancel.share())
+            }
+
+            let runner = ui.app.Runner.open<ui.app.Main, Msg>()
+            defer runner.close()
+
+            while runner.next(
+                mut state,
+                shell_spec,
+                draw_app,
+                { mut s, move msg, mut _cmds =>
+                    match move msg {
+                        .SelectTab { tab } => { s.tab = tab }
+                        .ToggleDryRun => {
+                            s.dry_run = !s.dry_run
+                            s.banner_is_error = false
+                            s.banner_text = if s.dry_run {
+                                "Dry Run enabled — clean actions will simulate without modifying disk."
+                            } else {
+                                "Live Safe Trash enabled — confirmed items will move to Finder Trash."
+                            }
+                        }
+                        .ToggleTheme => {
+                            s.dark_mode = !s.dark_mode
+                        }
+                        .OpenFullDiskAccess => {
+                            let _ = open_full_disk_access_settings()
+                            s.banner_is_error = false
+                            s.banner_text = "Opened System Settings → Privacy & Security → Full Disk Access."
+                        }
+                        .RefreshPermissions => {
+                            s.full_disk_access = has_full_disk_access()
+                        }
+                        .TickTelemetry => {
+                            s.perf.metrics = get_system_metrics()
+                            s.perf.disk = get_disk_stats("/")
+                            if s.tab == .Performance {
+                                s.perf.processes = list_top_processes(28u32)
+                            }
+                            s.full_disk_access = has_full_disk_access()
+                        }
+                        .PollScan => {
+                            drain_mailbox(mut s, mailbox)
+                        }
+                        .StartSmartCare => {
+                            queue_scan(mut s, .SmartCare, "Starting Smart Care scan...")
+                        }
+                        .StartJunkScan => {
+                            queue_scan(mut s, .SystemJunk, "Scanning macOS caches, logs & dev stores...")
+                        }
+                        .StartSpaceLens { preset } => {
+                            let target = resolve_space_preset(s.home, preset)
+                            queue_scan(mut s, .SpaceLens { dir: target.clone() }, "Mapping ${shorten_home(target, s.home)}...")
+                        }
+                        .SpaceDrillInto { idx } => {
+                            if idx < s.space.entries.len() && s.space.entries[idx].is_dir {
+                                let target = s.space.entries[idx].path.clone()
+                                queue_scan(mut s, .SpaceLens { dir: target.clone() }, "Mapping ${shorten_home(target, s.home)}...")
+                            }
+                        }
+                        .SpaceGoUp => {
+                            let parent = parent_dir_or_root(s.space.root_path)
+                            queue_scan(mut s, .SpaceLens { dir: parent.clone() }, "Mapping ${shorten_home(parent, s.home)}...")
+                        }
+                        .StartClutterScan => {
+                            queue_scan(mut s, .MyClutter, "Scanning large files, installers & BLAKE3 duplicates...")
+                        }
+                        .StartAppsScan => {
+                            queue_scan(mut s, .Applications, "Inspecting installed apps & Mach-O headers...")
+                        }
+                        .CancelScan => {
+                            s.cancel_requested = true
+                            s.scan_label = "Cancelling scan..."
+                        }
+                        .SelectJunkCategory { idx } => {
+                            if idx < s.junk.categories.len() { s.selected_junk_cat = idx }
+                        }
+                        .ToggleJunkCategoryAll { idx } => {
+                            if idx < s.junk.categories.len() {
+                                let all_sel = s.junk.categories[idx].selected_count() == s.junk.categories[idx].items.len()
+                                let next_val = !all_sel
+                                let n = s.junk.categories[idx].items.len()
+                                for ii in 0..n {
+                                    s.junk.categories[idx].items[ii].selected = next_val
+                                }
+                                s.junk.recompute_totals()
+                            }
+                        }
+                        .ToggleJunkItem { cat_idx, item_idx } => {
+                            if cat_idx < s.junk.categories.len() && item_idx < s.junk.categories[cat_idx].items.len() {
+                                let cur = s.junk.categories[cat_idx].items[item_idx].selected
+                                s.junk.categories[cat_idx].items[item_idx].selected = !cur
+                                s.junk.recompute_totals()
+                            }
+                        }
+                        .SelectAllSafeJunk => {
+                            for ci in 0..s.junk.categories.len() {
+                                let is_safe = s.junk.categories[ci].risk is .Safe
+                                let n = s.junk.categories[ci].items.len()
+                                for ii in 0..n {
+                                    s.junk.categories[ci].items[ii].selected = is_safe
+                                }
+                            }
+                            s.junk.recompute_totals()
+                        }
+                        .DeselectAllJunk => {
+                            for ci in 0..s.junk.categories.len() {
+                                let n = s.junk.categories[ci].items.len()
+                                for ii in 0..n {
+                                    s.junk.categories[ci].items[ii].selected = false
+                                }
+                            }
+                            s.junk.recompute_totals()
+                        }
+                        .SelectSpaceEntry { idx } => {
+                            s.selected_space_idx = .Some(idx)
+                        }
+                        .RevealSpaceEntry { idx } => {
+                            if idx < s.space.entries.len() {
+                                let _ = reveal_in_finder(s.space.entries[idx].path)
+                            }
+                        }
+                        .SelectClutterTab { tab } => { s.clutter_tab = tab }
+                        .ToggleLargeFile { idx } => {
+                            if idx < s.clutter.large_files.len() {
+                                s.clutter.large_files[idx].selected = !s.clutter.large_files[idx].selected
+                            }
+                        }
+                        .ToggleInstaller { idx } => {
+                            if idx < s.clutter.installers.len() {
+                                s.clutter.installers[idx].selected = !s.clutter.installers[idx].selected
+                            }
+                        }
+                        .ToggleDuplicateCopy { group_idx, copy_idx } => {
+                            if group_idx < s.clutter.duplicate_groups.len()
+                                && copy_idx < s.clutter.duplicate_groups[group_idx].copies.len()
+                            {
+                                let cur = s.clutter.duplicate_groups[group_idx].copies[copy_idx].selected
+                                s.clutter.duplicate_groups[group_idx].copies[copy_idx].selected = !cur
+                            }
+                        }
+                        .RevealLargeFile { idx } => {
+                            if idx < s.clutter.large_files.len() {
+                                let _ = reveal_in_finder(s.clutter.large_files[idx].path)
+                            }
+                        }
+                        .RevealInstaller { idx } => {
+                            if idx < s.clutter.installers.len() {
+                                let _ = reveal_in_finder(s.clutter.installers[idx].path)
+                            }
+                        }
+                        .RevealDuplicateCopy { group_idx, copy_idx } => {
+                            if group_idx < s.clutter.duplicate_groups.len()
+                                && copy_idx < s.clutter.duplicate_groups[group_idx].copies.len()
+                            {
+                                let _ = reveal_in_finder(s.clutter.duplicate_groups[group_idx].copies[copy_idx].path)
+                            }
+                        }
+                        .SelectAppFilter { filter } => {
+                            s.apps_filter = filter
+                            // Snap selection to first visible app matching filter
+                            for ai in 0..s.apps.apps.len() {
+                                if app_matches_filter(s.apps.apps[ai], filter) {
+                                    s.selected_app_idx = ai
+                                    break
+                                }
+                            }
+                        }
+                        .SelectApp { idx } => {
+                            if idx < s.apps.apps.len() { s.selected_app_idx = idx }
+                        }
+                        .ToggleAppLeftover { app_idx, leftover_idx } => {
+                            if app_idx < s.apps.apps.len() && leftover_idx < s.apps.apps[app_idx].leftovers.len() {
+                                let cur = s.apps.apps[app_idx].leftovers[leftover_idx].selected
+                                s.apps.apps[app_idx].leftovers[leftover_idx].selected = !cur
+                            }
+                        }
+                        .RevealSelectedApp => {
+                            if s.selected_app_idx < s.apps.apps.len() {
+                                let _ = reveal_in_finder(s.apps.apps[s.selected_app_idx].path)
+                            }
+                        }
+                        .RevealAppLeftover { app_idx, leftover_idx } => {
+                            if app_idx < s.apps.apps.len() && leftover_idx < s.apps.apps[app_idx].leftovers.len() {
+                                let _ = reveal_in_finder(s.apps.apps[app_idx].leftovers[leftover_idx].path)
+                            }
+                        }
+                        .RefreshPerformance => {
+                            s.perf = sample_live_performance(s.home, true)
+                        }
+                        .RunMaintenance { task } => {
+                            let res = run_maintenance_task(task, s.dry_run)
+                            s.banner_is_error = !res.ok
+                            s.banner_text = "${res.task_name}: ${res.detail}"
+                            s.last_maintenance = .Some(move res)
+                        }
+                        .RevealLaunchItem { idx } => {
+                            if idx < s.perf.launch_items.len() {
+                                let _ = reveal_in_finder(s.perf.launch_items[idx].path)
+                            }
+                        }
+                        .RevealJunkItem { cat_idx, item_idx } => {
+                            if cat_idx < s.junk.categories.len() && item_idx < s.junk.categories[cat_idx].items.len() {
+                                let _ = reveal_in_finder(s.junk.categories[cat_idx].items[item_idx].path)
+                            }
+                        }
+                        .RequestConfirm { action } => {
+                            s.confirm = action
+                        }
+                        .CancelConfirm => {
+                            s.confirm = .None
+                        }
+                        .ExecuteConfirm => {
+                            execute_confirmed_action(mut s)
+                        }
+                        .DismissBanner => {
+                            s.banner_text = ""
+                            s.banner_is_error = false
+                        }
+                    }
+                },
+            ) {
+                // Dispatch pending scan job or cancellation signal to background worker thread.
+                if state.cancel_requested {
+                    cancel.with { a => a.store(true, .Relaxed) }
+                    state.cancel_requested = false
+                }
+                if state.pending_job is .Some(_) {
+                    let taken = std.mem.take(mut state.pending_job)
+                    if move taken is .Some(job) {
+                        cancel.with { a => a.store(false, .Relaxed) }
+                        mailbox.with_mutex { mut m =>
+                            m.active = true
+                            m.progress_pct = 0.08f32
+                            m.status_label = state.scan_label.clone()
+                        }
+                        let _ = jobs.try_send(move job)
+                    }
+                }
+                // Always drain completed scan results immediately between turns.
+                drain_mailbox(mut state, mailbox)
+            }
+
+            cancel.with { a => a.store(true, .Relaxed) }
+            std.sync.Channel.close(jobs)
+            let _ = std.tasks.Task.join_ok(move worker)
+        }
+
+        0u8
+    }
+}

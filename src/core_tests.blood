@@ -1,0 +1,263 @@
+/// Comprehensive unit and integration tests for Blood Clean engines & safety guardrails.
+namespace blood_clean
+
+test "format_bytes scales decimals accurately" {
+    assert format_bytes(0) == "0 B"
+    assert format_bytes(512) == "512 B"
+    assert format_bytes(1_500) == "1.50 KB"
+    assert format_bytes(12_300_000) == "12.3 MB"
+    assert format_bytes(2_450_000_000) == "2.45 GB"
+    assert format_bytes(1_250_000_000_000) == "1.25 TB"
+}
+
+test "format_helpers handle paths and durations" {
+    assert shorten_home("/Users/alice/Downloads/app.dmg", "/Users/alice") == "~/Downloads/app.dmg"
+    assert shorten_home("/Users/alice", "/Users/alice") == "~"
+    assert shorten_home("/Applications/Safari.app", "/Users/alice") == "/Applications/Safari.app"
+    assert parent_dir_or_root("/Users/alice/Downloads") == "/Users/alice"
+    assert parent_dir_or_root("/") == "/"
+    assert format_uptime(90_060) == "1d 1h"
+    assert format_age_days(1_000_000, 1_000_000 + 86_400 * 45) == "1 month ago"
+    assert format_count(1234567) == "1,234,567"
+}
+
+test "safety guardrails block system, home roots, traversal, and sensitive data" {
+    let home = "/Users/alice"
+
+    // Protected OS & SIP roots
+    assert !validate_trash_target("/", home).is_allowed()
+    assert !validate_trash_target("/System/Library/CoreServices", home).is_allowed()
+    assert !validate_trash_target("/usr/bin/clang", home).is_allowed()
+    assert !validate_trash_target("/Applications", home).is_allowed()
+    assert !validate_trash_target("/Applications/Utilities/Terminal.app", home).is_allowed()
+
+    // Protected user anchor directories
+    assert !validate_trash_target("/Users/alice", home).is_allowed()
+    assert !validate_trash_target("/Users/alice/Library/Caches", home).is_allowed()
+    assert !validate_trash_target("/Users/alice/Documents", home).is_allowed()
+    assert !validate_trash_target("/Users/alice/.Trash", home).is_allowed()
+
+    // Sensitive credentials & toolchains
+    assert !validate_trash_target("/Users/alice/.ssh/id_ed25519", home).is_allowed()
+    assert !validate_trash_target("/Users/alice/Library/Keychains/login.keychain-db", home).is_allowed()
+    assert !validate_trash_target("/Users/alice/.blood/credentials.json", home).is_allowed()
+
+    // Traversal & relative paths
+    assert !validate_trash_target("relative/path", home).is_allowed()
+    assert !validate_trash_target("/Users/alice/Library/Caches/../../.ssh", home).is_allowed()
+
+    // Allowed concrete targets
+    assert validate_trash_target("/Users/alice/Library/Caches/com.example.app", home).is_allowed()
+    assert validate_trash_target("/Users/alice/Downloads/old-installer.dmg", home).is_allowed()
+    assert validate_trash_target("/Applications/Example.app", home).is_allowed()
+}
+
+test "space lens bubble layout produces non-overlapping in-bounds circles" {
+    let entries: Vec<SpaceEntry> = [
+        SpaceEntry { name: "Library", path: "/a", size_bytes: 50_000_000_000, file_count: 1000, is_dir: true, share_pct: 50.0 },
+        SpaceEntry { name: "Applications", path: "/b", size_bytes: 25_000_000_000, file_count: 500, is_dir: true, share_pct: 25.0 },
+        SpaceEntry { name: "Downloads", path: "/c", size_bytes: 15_000_000_000, file_count: 200, is_dir: true, share_pct: 15.0 },
+        SpaceEntry { name: "Movies", path: "/d", size_bytes: 10_000_000_000, file_count: 10, is_dir: true, share_pct: 10.0 },
+    ]
+    let bubbles = layout_space_bubbles(entries, 360.0f32, 320.0f32)
+    assert bubbles.len() == 4
+
+    for i in 0..bubbles.len() {
+        let a = bubbles[i]
+        assert a.cx - a.radius >= 0.0f32
+        assert a.cx + a.radius <= 360.0f32
+        assert a.cy - a.radius >= 0.0f32
+        assert a.cy + a.radius <= 320.0f32
+        for j in (i + 1)..bubbles.len() {
+            let b = bubbles[j]
+            let dx = a.cx - b.cx
+            let dy = a.cy - b.cy
+            let dist_sq = dx * dx + dy * dy
+            let min_d = a.radius + b.radius
+            assert dist_sq >= min_d * min_d
+        }
+    }
+}
+
+test "macho universal binary detector identifies arm64 + x86_64 fat slices via binfmt" {
+    // Construct a minimal big-endian Mach-O FAT header (magic 0xCAFEBABE, 2 slices: arm64 + x86_64)
+    let buf = std.bytes.Bytes.with_capacity(64)
+    buf.push_u32_be(0xCAFE_BABEu32)
+    buf.push_u32_be(2u32)
+
+    // Slice 0: CPU_TYPE_ARM64 (0x0100000C), subtype 0, offset 0x4000, size 1_200_000, align 14
+    buf.push_u32_be(CPU_TYPE_ARM64)
+    buf.push_u32_be(0u32)
+    buf.push_u32_be(0x4000u32)
+    buf.push_u32_be(1_200_000u32)
+    buf.push_u32_be(14u32)
+
+    // Slice 1: CPU_TYPE_X86_64 (0x01000007), subtype 3, offset 0x130000, size 1_450_000, align 14
+    buf.push_u32_be(CPU_TYPE_X86_64)
+    buf.push_u32_be(3u32)
+    buf.push_u32_be(0x13_0000u32)
+    buf.push_u32_be(1_450_000u32)
+    buf.push_u32_be(14u32)
+
+    let (arch, x86_bytes) = inspect_macho_arch(buf.view_of())
+    assert arch == .Universal
+    assert x86_bytes == 1_450_000
+}
+
+test "blake3 2-stage duplicate finder groups identical files and keeps oldest original" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("blood_clean_dup")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+
+        let p1 = join_child(tmp.path(), "photo_original.bin")
+        let p2 = join_child(tmp.path(), "photo_copy.bin")
+        let p3 = join_child(tmp.path(), "different_same_size.bin")
+
+        let payload = std.bytes.Bytes.with_capacity(8192)
+        for i in 0..8192 {
+            payload.push_byte((i % 251).to_u8())
+        }
+        let other = std.bytes.Bytes.with_capacity(8192)
+        for i in 0..8192 {
+            other.push_byte(((i * 7 + 3) % 251).to_u8())
+        }
+
+        let pv = std.bytes.Bytes.into_vec(move payload)
+        let ov = std.bytes.Bytes.into_vec(move other)
+        std.sys.Fs.write(p1, pv)?
+        std.sys.Fs.write(p2, pv)?
+        std.sys.Fs.write(p3, ov)?
+
+        let files: Vec<ScannedFile> = [
+            ScannedFile { path: p1.clone(), name: "photo_original.bin", allocated_bytes: 8192, logical_bytes: 8192, mtime_secs: 1000 },
+            ScannedFile { path: p2.clone(), name: "photo_copy.bin", allocated_bytes: 8192, logical_bytes: 8192, mtime_secs: 2000 },
+            ScannedFile { path: p3.clone(), name: "different_same_size.bin", allocated_bytes: 8192, logical_bytes: 8192, mtime_secs: 1500 },
+        ]
+
+        let cancel = std.sync.Shared.new_atomic(false)
+        defer std.sync.Shared.release_atomic(move cancel)
+
+        let groups = find_duplicates_blake3(files, cancel)
+        assert groups.len() == 1
+        assert groups[0].copies.len() == 2
+        assert groups[0].wasted_bytes == 8192
+        assert groups[0].copies[0].is_original
+        assert !groups[0].copies[0].selected
+        assert !groups[0].copies[1].is_original
+        assert groups[0].copies[1].selected
+    }
+}
+
+test "macos native bridge returns live disk and memory metrics" {
+    provide { std.sys.Host, MacSys } {
+        let home = get_home_dir()
+        assert !home.is_empty()
+        let disk = get_disk_stats("/")
+        assert disk.total_bytes > 0
+        let metrics = get_system_metrics()
+        assert metrics.mem_total > 0
+        assert metrics.cpu_cores > 0u32
+        let procs = list_top_processes(10u32)
+        assert !procs.is_empty()
+    }
+}
+
+test "headless UI renders all 6 screens and confirm dialog without trapping" {
+    provide { ui.WindowHost } {
+        let r = ui.app.Runner.open_headless<ui.app.Main, Msg>(.Scale1x)
+        defer r.close()
+        r.set_quit_policy(.Explicit)
+
+        let junk_items: Vec<JunkItem> = [
+            JunkItem { name: "com.example.cache", path: "/Users/alice/Library/Caches/com.example.cache", size_bytes: 120_000_000, file_count: 42, selected: true },
+        ]
+        let junk_cats: Vec<JunkCategory> = [
+            JunkCategory { id: "user_caches", title: "User App Caches", subtitle: "Temp caches", badge: "Safe", risk: .Safe, items: move junk_items, total_bytes: 120_000_000 },
+        ]
+        let space_entries: Vec<SpaceEntry> = [
+            SpaceEntry { name: "Library", path: "/Users/alice/Library", size_bytes: 8_000_000_000, file_count: 500, is_dir: true, share_pct: 80.0 },
+            SpaceEntry { name: "Downloads", path: "/Users/alice/Downloads", size_bytes: 2_000_000_000, file_count: 25, is_dir: true, share_pct: 20.0 },
+        ]
+        let bubbles = layout_space_bubbles(space_entries, 360.0f32, 320.0f32)
+        let dup_copies: Vec<DuplicateCopy> = [
+            DuplicateCopy { name: "movie.mp4", path: "/Users/alice/Movies/movie.mp4", mtime_secs: 1000, is_original: true, selected: false },
+            DuplicateCopy { name: "movie copy.mp4", path: "/Users/alice/Downloads/movie copy.mp4", mtime_secs: 2000, is_original: false, selected: true },
+        ]
+        let app_leftovers: Vec<AppLeftover> = [
+            AppLeftover { label: "Caches", path: "/Users/alice/Library/Caches/com.example.app", size_bytes: 25_000_000, selected: true },
+        ]
+
+        let state = AppState {
+            home: "/Users/alice",
+            macos_info: "Apple Silicon · macOS",
+            full_disk_access: true,
+            dry_run: true,
+            has_smart_care: true,
+            has_junk_scan: true,
+            junk: JunkScanReport { categories: move junk_cats, total_bytes: 120_000_000, selected_bytes: 120_000_000, item_count: 1, elapsed_ms: 12 },
+            has_space_scan: true,
+            space: SpaceLensSnapshot { root_path: "/Users/alice", total_bytes: 10_000_000_000, entries: move space_entries, bubbles: move bubbles, elapsed_ms: 18 },
+            has_clutter_scan: true,
+            clutter: ClutterReport {
+                large_files: [ClutterFile { name: "archive.zip", path: "/Users/alice/Downloads/archive.zip", size_bytes: 600_000_000, mtime_secs: 1000, age_label: "2 months ago", kind_tag: "Archive", selected: false }],
+                installers: [ClutterFile { name: "Setup.dmg", path: "/Users/alice/Downloads/Setup.dmg", size_bytes: 250_000_000, mtime_secs: 1000, age_label: "1 month ago", kind_tag: "Installer", selected: true }],
+                duplicate_groups: [DuplicateGroup { hash_short: "abcdef012345", file_size: 40_000_000, wasted_bytes: 40_000_000, copies: move dup_copies }],
+                total_large_bytes: 600_000_000,
+                total_installer_bytes: 250_000_000,
+                total_duplicate_wasted: 40_000_000,
+                scanned_file_count: 120,
+                elapsed_ms: 15,
+            },
+            has_apps_scan: true,
+            apps: AppsReport {
+                apps: [InstalledApp { name: "ExampleApp", bundle_id: "com.example.app", version: "2.1.0", path: "/Applications/ExampleApp.app", bundle_bytes: 180_000_000, leftovers_bytes: 25_000_000, x86_slice_bytes: 45_000_000, arch: .Universal, is_running: false, selected: false, leftovers: move app_leftovers }],
+                total_apps_bytes: 180_000_000,
+                total_leftovers_bytes: 25_000_000,
+                total_universal_x86_bytes: 45_000_000,
+                universal_count: 1,
+                intel_count: 0,
+                elapsed_ms: 22,
+            },
+            perf: PerformanceSnapshot {
+                metrics: SystemMetrics { mem_total: 16_000_000_000, mem_used: 9_000_000_000, mem_wired: 2_000_000_000, mem_compressed: 1_500_000_000, cpu_user_pct: 12.5, cpu_sys_pct: 4.5, cpu_idle_pct: 83.0, cpu_cores: 10u32, thermal_state: 0u32, uptime_secs: 90_000, battery_pct: 84, battery_charging: 1 },
+                disk: DiskStats { total_bytes: 500_000_000_000, free_bytes: 180_000_000_000, available_important_bytes: 205_000_000_000, purgeable_bytes: 25_000_000_000, used_bytes: 320_000_000_000 },
+                processes: [ProcessRow { pid: 42, rss_bytes: 512_000_000, cpu_ms: 3400, threads: 12, name: "BloodClean", path: "/Applications/BloodClean" }],
+                launch_items: [LaunchItem { label: "com.example.agent", path: "/Users/alice/Library/LaunchAgents/com.example.agent.plist", scope: .UserAgent, size_bytes: 4096, removable: true }],
+            },
+        }
+
+        let stages: Vec<(NavTab, ClutterSubTab, ConfirmAction)> = [
+            (.SmartCare, .Duplicates, .None),
+            (.Cleanup, .Duplicates, .None),
+            (.SpaceLens, .Duplicates, .None),
+            (.MyClutter, .Duplicates, .None),
+            (.MyClutter, .LargeFiles, .None),
+            (.MyClutter, .Installers, .None),
+            (.Applications, .Duplicates, .None),
+            (.Performance, .Duplicates, .None),
+            (.Cleanup, .Duplicates, .CleanSelectedJunk),
+        ]
+
+        let rendered: u64 = 0
+        let themes: Vec<bool> = [false, true]
+        for dark in themes {
+            state.dark_mode = dark
+            for st in stages {
+                state.tab = st.0
+                state.clutter_tab = st.1
+                state.confirm = st.2
+                r.wake_now()
+                let alive = r.next(
+                    mut state,
+                    shell_spec,
+                    draw_app,
+                    { mut _s, move _m, mut _c => () },
+                )
+                assert alive
+                assert r.is_open(ui.app.MAIN)
+                rendered += 1
+            }
+        }
+        assert rendered == 18
+    }
+}

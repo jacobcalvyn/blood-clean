@@ -1,0 +1,223 @@
+/// Module 4 View: My Clutter — Tabular BLAKE3 Duplicate Finder, Large Files & Downloads Installers.
+namespace blood_clean
+
+pub fn draw_clutter(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    v.col("clut_root", ui.Box { w: .Fill, h: .Fill, gap: 0.0f32 }) { mut v =>
+        v.col("clut_hdr", ui.Box {
+            w: .Fill,
+            gap: 10.0f32,
+            pad: ui.Insets { left: 24.0f32, top: 16.0f32, right: 24.0f32, bottom: 12.0f32 },
+        }) { mut v =>
+            v.row("top", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.col("titles", ui.Box { w: .Hug, gap: 2.0f32 }) { mut v =>
+                    let h = st_title(mut v, p, 18.0f32)
+                    let sub = st_muted(mut v, p, 11.5f32)
+                    v.text_box("h", "My Clutter", .Hug, .Hug, h)
+                    v.text_box("sub", "2-stage BLAKE3 exact duplicates, files >= 50 MB & forgotten Downloads installers", .Hug, .Hug, sub)
+                }
+                v.row("acts", ui.Box { w: .Hug, gap: 8.0f32, align: .Center }) { mut v =>
+                    if s.is_scanning {
+                        let stop = st_btn_danger(mut v, p)
+                        v.button_box("stop", "Stop Scan", .Hug, .Hug, stop, Msg.CancelScan)
+                    } else {
+                        let scan = if s.has_clutter_scan { st_btn_secondary(mut v, p) } else { st_btn_primary(mut v, p) }
+                        v.button_box("scan", if s.has_clutter_scan { "Rescan" } else { "Scan Clutter  ⌘R" }, .Hug, .Hug, scan, Msg.StartClutterScan)
+                    }
+                }
+            }
+
+            v.row("tabs", ui.Box { w: .Hug, gap: 4.0f32, align: .Center }) { mut v =>
+                let st_d = st_tab_item(mut v, p, s.clutter_tab == .Duplicates)
+                let st_l = st_tab_item(mut v, p, s.clutter_tab == .LargeFiles)
+                let st_i = st_tab_item(mut v, p, s.clutter_tab == .Installers)
+                v.button_box("t_dup", "Duplicates (${s.clutter.duplicate_groups.len()})", .Hug, .Hug, st_d, Msg.SelectClutterTab { tab: .Duplicates })
+                v.button_box("t_lg", "Large Files (${s.clutter.large_files.len()})", .Hug, .Hug, st_l, Msg.SelectClutterTab { tab: .LargeFiles })
+                v.button_box("t_in", "Installers (${s.clutter.installers.len()})", .Hug, .Hug, st_i, Msg.SelectClutterTab { tab: .Installers })
+            }
+        }
+        draw_h_rule(mut v, "clut_hdr_rule", p)
+
+        if !s.has_clutter_scan {
+            v.col("clut_empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 12.0f32 }) { mut v =>
+                if s.is_scanning {
+                    let h = st_heading(mut v, p, 14.5f32)
+                    v.text_box("h", s.scan_label, .Hug, .Hug, h)
+                    draw_slim_bar(mut v, "p", p, s.scan_progress, 280.0f32, p.accent)
+                } else {
+                    draw_sf_symbol(mut v, "ic", "doc.on.doc", 36.0f32, 28.0f32, p.ink_muted)
+                    let h = st_title(mut v, p, 16.0f32)
+                    let m = st_muted(mut v, p, 12.5f32)
+                    v.text_box("h", "Detect exact duplicates and oversized files", .Hug, .Hug, h)
+                    v.text_box("m", "Inspects Downloads, Desktop, Documents, Movies & Pictures using streaming BLAKE3.", .Hug, .Hug, m)
+                    let btn = st_btn_primary(mut v, p)
+                    v.button_box("go", "Scan My Clutter", .Hug, .Hug, btn, Msg.StartClutterScan)
+                }
+            }
+            return
+        }
+
+        let body_bg = v.style(ui.Style { bg: .Some(p.panel) })
+        v.scroll("clut_scroll", ui.Box { w: .Fill, h: .Fill, style: body_bg }) { mut v =>
+            v.col("clut_body", ui.Box { w: .Fill, gap: 0.0f32, pad: ui.Insets.xy(24.0f32, 12.0f32) }) { mut v =>
+                match s.clutter_tab {
+                    .Duplicates => draw_duplicates_list(s, p, mut v)
+                    .LargeFiles => draw_large_files_table(s, p, mut v)
+                    .Installers => draw_installers_table(s, p, mut v)
+                }
+            }
+        }
+
+        draw_h_rule(mut v, "clut_foot_rule", p)
+        let sel_bytes = s.clutter.selected_bytes()
+        let foot_st = v.style(ui.Style { bg: .Some(p.panel), pad: ui.Insets.xy(24.0f32, 10.0f32) })
+        v.row("clut_foot", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: foot_st }) { mut v =>
+            v.row("sum", ui.Box { w: .Hug, gap: 14.0f32, align: .Center }) { mut v =>
+                let sel = st_mono(mut v, 13.0f32, p.ink_primary)
+                let meta = st_muted(mut v, p, 11.5f32)
+                v.text_box("sel", "Selected: ${format_bytes(sel_bytes)}", .Hug, .Hug, sel)
+                v.text_box("meta", "${format_count(s.clutter.scanned_file_count)} files indexed · ${s.clutter.elapsed_ms} ms", .Hug, .Hug, meta)
+            }
+            if sel_bytes > 0 {
+                let cta = st_btn_primary(mut v, p)
+                let lbl = if s.dry_run {
+                    "Preview Clean (${format_bytes(sel_bytes)})"
+                } else {
+                    "Move Selected to Trash (${format_bytes(sel_bytes)})"
+                }
+                v.button_box("clean_clut", lbl, .Hug, .Hug, cta, Msg.RequestConfirm { action: .CleanSelectedClutter })
+            }
+        }
+    }
+}
+
+priv fn draw_duplicates_list(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    if s.clutter.duplicate_groups.is_empty() {
+        v.col("dup_none", ui.Box { w: .Fill, pad: ui.Insets.xy(0.0f32, 48.0f32), align: .Center }) { mut v =>
+            let m = st_muted(mut v, p, 13.0f32)
+            v.text_box("m", "No byte-identical duplicate files (>= 1 MB) detected.", .Hug, .Hug, m)
+        }
+        return
+    }
+
+    for gi in 0..s.clutter.duplicate_groups.len() {
+        let grp = s.clutter.duplicate_groups[gi]
+        v.col("dg_$gi", ui.Box { w: .Fill, gap: 2.0f32, pad: ui.Insets { top: 8.0f32, bottom: 12.0f32 } }) { mut v =>
+            v.row("gh", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, pad: ui.Insets.xy(4.0f32, 6.0f32) }) { mut v =>
+                v.row("gl", ui.Box { w: .Hug, gap: 10.0f32, align: .Center }) { mut v =>
+                    let h = st_heading(mut v, p, 12.5f32)
+                    let hash = st_mono(mut v, 11.0f32, p.ink_muted)
+                    v.text_box("n", "${grp.copies.len()} identical copies · ${format_bytes(grp.file_size)} each", .Hug, .Hug, h)
+                    v.text_box("hb", "blake3:${grp.hash_short}", .Hug, .Hug, hash)
+                }
+                let w = st_mono_right(mut v, 12.0f32, p.accent)
+                v.text_box("w", "${format_bytes(grp.wasted_bytes)} wasted", .Hug, .Hug, w)
+            }
+            draw_h_rule(mut v, "gh_r", p)
+
+            for ci in 0..grp.copies.len() {
+                let cp = grp.copies[ci]
+                let r_st = st_table_row(mut v, p, false)
+                v.row("cp_$ci", ui.Box { w: .Fill, gap: 10.0f32, align: .Center, pad: ui.Insets.xy(8.0f32, 7.0f32), style: r_st }) { mut v =>
+                    let cs: ui.kit.CheckState = if cp.selected { .Checked } else { .Unchecked }
+                    draw_checkbox(mut v, "chk", p, cs, Msg.ToggleDuplicateCopy { group_idx: gi, copy_idx: ci })
+                    draw_macos_file_icon(mut v, "ic", cp.path, 18.0f32)
+                    if cp.is_original {
+                        draw_inline_tag(mut v, "orig", p, "Original", p.ok)
+                    } else {
+                        draw_inline_tag(mut v, "dup", p, "Copy", p.ink_secondary)
+                    }
+                    let p_st = st_mono(mut v, 11.5f32, p.ink_secondary)
+                    v.text_box("p", truncate_middle(shorten_home(cp.path, s.home), 70), .Fill, .Hug, p_st)
+                    let rev = st_btn_ghost(mut v, p)
+                    v.button_box("rev", "Reveal", .Hug, .Hug, rev, Msg.RevealDuplicateCopy { group_idx: gi, copy_idx: ci })
+                }
+                draw_h_rule_subtle(mut v, "cpr_$ci", p)
+            }
+        }
+    }
+}
+
+priv fn draw_large_files_table(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    if s.clutter.large_files.is_empty() {
+        v.col("lf_none", ui.Box { w: .Fill, pad: ui.Insets.xy(0.0f32, 48.0f32), align: .Center }) { mut v =>
+            let m = st_muted(mut v, p, 13.0f32)
+            v.text_box("m", "No files >= 50 MB found in scanned user folders.", .Hug, .Hug, m)
+        }
+        return
+    }
+
+    v.row("lf_hdr", ui.Box { w: .Fill, gap: 10.0f32, align: .Center, pad: ui.Insets.xy(8.0f32, 7.0f32) }) { mut v =>
+        let ch = st_col_header(mut v, p)
+        let chr = st_col_header_right(mut v, p)
+        v.text_box("c1", "FILE & PATH", .Fill, .Hug, ch)
+        v.text_box("c2", "TYPE", .Fixed { pt: 76.0f32 }, .Hug, ch)
+        v.text_box("c3", "MODIFIED", .Fixed { pt: 92.0f32 }, .Hug, ch)
+        v.text_box("c4", "", .Fixed { pt: 54.0f32 }, .Hug, chr)
+        v.text_box("c5", "SIZE", .Fixed { pt: 78.0f32 }, .Hug, chr)
+    }
+    draw_h_rule(mut v, "lf_hr", p)
+
+    for fi in 0..s.clutter.large_files.len() {
+        let f = s.clutter.large_files[fi]
+        let r_st = st_table_row(mut v, p, false)
+        v.row("lf_$fi", ui.Box { w: .Fill, gap: 10.0f32, align: .Center, pad: ui.Insets.xy(8.0f32, 7.0f32), style: r_st }) { mut v =>
+            let cs: ui.kit.CheckState = if f.selected { .Checked } else { .Unchecked }
+            draw_checkbox(mut v, "chk", p, cs, Msg.ToggleLargeFile { idx: fi })
+            draw_macos_file_icon(mut v, "ic", f.path, 20.0f32)
+            v.col("info", ui.Box { w: .Fill, gap: 1.0f32 }) { mut v =>
+                let n = st_heading(mut v, p, 12.5f32)
+                let pp = st_muted(mut v, p, 10.5f32)
+                v.text("n", f.name, n)
+                v.text("p", truncate_middle(shorten_home(f.path, s.home), 56), pp)
+            }
+            let tp = st_muted(mut v, p, 11.5f32)
+            let ag = st_muted(mut v, p, 11.5f32)
+            v.text_box("tp", f.kind_tag, .Fixed { pt: 76.0f32 }, .Hug, tp)
+            v.text_box("ag", f.age_label, .Fixed { pt: 92.0f32 }, .Hug, ag)
+            let rev = st_btn_ghost(mut v, p)
+            v.button_box("rev", "Reveal", .Fixed { pt: 54.0f32 }, .Hug, rev, Msg.RevealLargeFile { idx: fi })
+            let sz = st_mono_right(mut v, 12.0f32, p.ink_primary)
+            v.text_box("sz", format_bytes(f.size_bytes), .Fixed { pt: 78.0f32 }, .Hug, sz)
+        }
+        draw_h_rule_subtle(mut v, "lfr_$fi", p)
+    }
+}
+
+priv fn draw_installers_table(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    if s.clutter.installers.is_empty() {
+        v.col("in_none", ui.Box { w: .Fill, pad: ui.Insets.xy(0.0f32, 48.0f32), align: .Center }) { mut v =>
+            let m = st_muted(mut v, p, 13.0f32)
+            v.text_box("m", "No forgotten .dmg, .pkg, .iso, or .xip installers in ~/Downloads.", .Hug, .Hug, m)
+        }
+        return
+    }
+
+    v.row("in_hdr", ui.Box { w: .Fill, gap: 10.0f32, align: .Center, pad: ui.Insets.xy(8.0f32, 7.0f32) }) { mut v =>
+        let ch = st_col_header(mut v, p)
+        let chr = st_col_header_right(mut v, p)
+        v.text_box("c1", "INSTALLER", .Fill, .Hug, ch)
+        v.text_box("c2", "MODIFIED", .Fixed { pt: 100.0f32 }, .Hug, ch)
+        v.text_box("c3", "", .Fixed { pt: 54.0f32 }, .Hug, chr)
+        v.text_box("c4", "SIZE", .Fixed { pt: 78.0f32 }, .Hug, chr)
+    }
+    draw_h_rule(mut v, "in_hr", p)
+
+    for ii in 0..s.clutter.installers.len() {
+        let f = s.clutter.installers[ii]
+        let r_st = st_table_row(mut v, p, false)
+        v.row("in_$ii", ui.Box { w: .Fill, gap: 10.0f32, align: .Center, pad: ui.Insets.xy(8.0f32, 7.0f32), style: r_st }) { mut v =>
+            let cs: ui.kit.CheckState = if f.selected { .Checked } else { .Unchecked }
+            draw_checkbox(mut v, "chk", p, cs, Msg.ToggleInstaller { idx: ii })
+            draw_macos_file_icon(mut v, "ic", f.path, 20.0f32)
+            let n = st_heading(mut v, p, 12.5f32)
+            let ag = st_muted(mut v, p, 11.5f32)
+            v.text_box("n", f.name, .Fill, .Hug, n)
+            v.text_box("ag", f.age_label, .Fixed { pt: 100.0f32 }, .Hug, ag)
+            let rev = st_btn_ghost(mut v, p)
+            v.button_box("rev", "Reveal", .Fixed { pt: 54.0f32 }, .Hug, rev, Msg.RevealInstaller { idx: ii })
+            let sz = st_mono_right(mut v, 12.0f32, p.ink_primary)
+            v.text_box("sz", format_bytes(f.size_bytes), .Fixed { pt: 78.0f32 }, .Hug, sz)
+        }
+        draw_h_rule_subtle(mut v, "inr_$ii", p)
+    }
+}

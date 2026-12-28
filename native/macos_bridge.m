@@ -1,0 +1,616 @@
+// Native macOS bridge for Blood Clean.
+// Uses Blood's native slice ABI: `[u8]` -> `(const uint8_t *ptr, size_t len)`,
+// `mut [u8]` -> `(uint8_t *ptr, size_t cap)`, and `mut T` -> `T *`.
+
+#import <AppKit/AppKit.h>
+#import <Foundation/Foundation.h>
+#import <IOKit/ps/IOPowerSources.h>
+#import <IOKit/ps/IOPSKeys.h>
+#include <dirent.h>
+#include <errno.h>
+#include <libproc.h>
+#include <mach/mach.h>
+#include <mach/mach_host.h>
+#include <mach/processor_info.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mount.h>
+#include <sys/proc_info.h>
+#include <sys/stat.h>
+#include <sys/sysctl.h>
+#include <time.h>
+#include <unistd.h>
+
+typedef struct {
+    uint64_t total_bytes;
+    uint64_t free_bytes;
+    uint64_t available_important_bytes;
+    uint64_t purgeable_bytes;
+    uint64_t used_bytes;
+} BcDiskStats;
+
+typedef struct {
+    uint64_t mem_total;
+    uint64_t mem_used;
+    uint64_t mem_wired;
+    uint64_t mem_compressed;
+    uint64_t mem_cached;
+    uint64_t mem_free;
+    double cpu_user_pct;
+    double cpu_sys_pct;
+    double cpu_idle_pct;
+    uint32_t cpu_cores;
+    uint32_t thermal_state;
+    uint64_t uptime_secs;
+    int32_t battery_pct;
+    int32_t battery_charging;
+} BcSystemMetrics;
+
+static size_t bc_copy_cstr(const char *src, uint8_t *dst, size_t cap) {
+    if (!dst || cap == 0 || !src) return 0;
+    size_t len = strlen(src);
+    if (len > cap) len = cap;
+    memcpy(dst, src, len);
+    return len;
+}
+
+static NSString *bc_nsstring(const uint8_t *ptr, size_t len) {
+    if (!ptr || len == 0) return @"";
+    NSString *s = [[NSString alloc] initWithBytes:ptr length:len encoding:NSUTF8StringEncoding];
+    return s;
+}
+
+static int bc_to_cpath(const uint8_t *ptr, size_t len, char *buf, size_t cap) {
+    if (!ptr || len == 0 || len >= cap) return -1;
+    for (size_t i = 0; i < len; ++i) {
+        if (ptr[i] == 0) return -1;
+    }
+    memcpy(buf, ptr, len);
+    buf[len] = '\0';
+    return 0;
+}
+
+static void bc_append_raw(uint8_t *dst, size_t cap, size_t *pos, const char *src) {
+    if (!dst || !pos || !src || *pos >= cap) return;
+    size_t len = strlen(src);
+    size_t avail = cap - *pos;
+    if (len > avail) len = avail;
+    memcpy(dst + *pos, src, len);
+    *pos += len;
+}
+
+static void bc_append_sanitized(uint8_t *dst, size_t cap, size_t *pos, const char *src) {
+    if (!dst || !pos || !src || *pos >= cap) return;
+    for (const unsigned char *p = (const unsigned char *)src; *p != '\0'; ++p) {
+        if (*pos >= cap) break;
+        unsigned char c = *p;
+        if (c == '\t' || c == '\n' || c == '\r') {
+            dst[(*pos)++] = (uint8_t)' ';
+        } else {
+            dst[(*pos)++] = (uint8_t)c;
+        }
+    }
+}
+
+static void bc_append_byte(uint8_t *dst, size_t cap, size_t *pos, uint8_t b) {
+    if (!dst || !pos || *pos >= cap) return;
+    dst[(*pos)++] = b;
+}
+
+uint64_t bc_now_epoch_secs(void) {
+    time_t now = time(NULL);
+    return now > 0 ? (uint64_t)now : 0;
+}
+
+int32_t bc_get_home_dir(uint8_t *out_buf, size_t out_cap) {
+    @autoreleasepool {
+        NSString *home = NSHomeDirectory();
+        if (!home) return -1;
+        const char *utf8 = [home UTF8String];
+        if (!utf8) return -1;
+        return (int32_t)bc_copy_cstr(utf8, out_buf, out_cap);
+    }
+}
+
+int32_t bc_get_macos_info(uint8_t *out_buf, size_t out_cap) {
+    @autoreleasepool {
+        NSProcessInfo *pi = [NSProcessInfo processInfo];
+        NSOperatingSystemVersion v = [pi operatingSystemVersion];
+
+        char brand[128] = {0};
+        size_t brand_len = sizeof(brand) - 1;
+        if (sysctlbyname("machdep.cpu.brand_string", brand, &brand_len, NULL, 0) != 0 || brand[0] == '\0') {
+            snprintf(brand, sizeof(brand), "Apple Silicon");
+        }
+
+        char formatted[256] = {0};
+        snprintf(
+            formatted,
+            sizeof(formatted),
+            "%s · macOS %ld.%ld.%ld",
+            brand,
+            (long)v.majorVersion,
+            (long)v.minorVersion,
+            (long)v.patchVersion
+        );
+        return (int32_t)bc_copy_cstr(formatted, out_buf, out_cap);
+    }
+}
+
+int32_t bc_move_to_trash(
+    const uint8_t *path_ptr,
+    size_t path_len,
+    uint8_t *err_buf,
+    size_t err_cap,
+    uint64_t *out_err_len
+) {
+    if (out_err_len) *out_err_len = 0;
+    if (!path_ptr || path_len == 0) {
+        size_t n = bc_copy_cstr("Empty path", err_buf, err_cap);
+        if (out_err_len) *out_err_len = n;
+        return -1;
+    }
+    @autoreleasepool {
+        NSString *nsPath = bc_nsstring(path_ptr, path_len);
+        if (!nsPath || nsPath.length == 0) {
+            size_t n = bc_copy_cstr("Invalid UTF-8 path", err_buf, err_cap);
+            if (out_err_len) *out_err_len = n;
+            return -1;
+        }
+        NSURL *url = [NSURL fileURLWithPath:nsPath];
+        NSError *error = nil;
+        NSURL *resulting = nil;
+        BOOL ok = [[NSFileManager defaultManager] trashItemAtURL:url
+                                                resultingItemURL:&resulting
+                                                           error:&error];
+        if (!ok) {
+            const char *msg = error ? [[error localizedDescription] UTF8String] : "Failed to move item to Trash";
+            size_t n = bc_copy_cstr(msg, err_buf, err_cap);
+            if (out_err_len) *out_err_len = n;
+            return -1;
+        }
+        return 0;
+    }
+}
+
+int32_t bc_empty_user_trash(uint8_t *err_buf, size_t err_cap, uint64_t *out_err_len) {
+    if (out_err_len) *out_err_len = 0;
+    @autoreleasepool {
+        NSString *trashPath = [NSHomeDirectory() stringByAppendingPathComponent:@".Trash"];
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSError *listErr = nil;
+        NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:trashPath error:&listErr];
+        if (!items) {
+            const char *msg = listErr ? [[listErr localizedDescription] UTF8String] : "Cannot read ~/.Trash";
+            size_t n = bc_copy_cstr(msg, err_buf, err_cap);
+            if (out_err_len) *out_err_len = n;
+            return -1;
+        }
+        int32_t removed = 0;
+        int32_t failed = 0;
+        for (NSString *name in items) {
+            if ([name isEqualToString:@".DS_Store"]) continue;
+            NSString *full = [trashPath stringByAppendingPathComponent:name];
+            NSError *rmErr = nil;
+            if ([fm removeItemAtPath:full error:&rmErr]) {
+                removed++;
+            } else {
+                failed++;
+            }
+        }
+        if (failed > 0) {
+            char msg[160];
+            snprintf(msg, sizeof(msg), "Removed %d item(s); %d item(s) skipped (in use or protected)", removed, failed);
+            size_t n = bc_copy_cstr(msg, err_buf, err_cap);
+            if (out_err_len) *out_err_len = n;
+        }
+        return removed;
+    }
+}
+
+int32_t bc_reveal_in_finder(const uint8_t *path_ptr, size_t path_len) {
+    if (!path_ptr || path_len == 0) return -1;
+    @autoreleasepool {
+        NSString *nsPath = bc_nsstring(path_ptr, path_len);
+        if (!nsPath || nsPath.length == 0) return -1;
+        NSURL *url = [NSURL fileURLWithPath:nsPath];
+        [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[url]];
+        return 0;
+    }
+}
+
+int32_t bc_check_full_disk_access(void) {
+    @autoreleasepool {
+        NSString *home = NSHomeDirectory();
+        NSArray<NSString *> *probes = @[
+            [home stringByAppendingPathComponent:@"Library/Safari"],
+            [home stringByAppendingPathComponent:@"Library/Mail"],
+            @"/Library/Application Support/com.apple.TCC"
+        ];
+        for (NSString *p in probes) {
+            DIR *d = opendir([p UTF8String]);
+            if (d != NULL) {
+                closedir(d);
+                return 1;
+            }
+            if (errno == EPERM || errno == EACCES) {
+                return 0;
+            }
+        }
+        return 0;
+    }
+}
+
+int32_t bc_open_full_disk_access_settings(void) {
+    @autoreleasepool {
+        NSURL *url = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"];
+        if (!url) return -1;
+        BOOL ok = [[NSWorkspace sharedWorkspace] openURL:url];
+        return ok ? 0 : -1;
+    }
+}
+
+int32_t bc_get_disk_stats(const uint8_t *mount_ptr, size_t mount_len, BcDiskStats *out) {
+    if (!out) return -1;
+    memset(out, 0, sizeof(*out));
+    char cpath[1024];
+    const char *target = "/";
+    if (mount_ptr && mount_len > 0 && bc_to_cpath(mount_ptr, mount_len, cpath, sizeof(cpath)) == 0) {
+        target = cpath;
+    }
+
+    @autoreleasepool {
+        NSString *nsPath = [NSString stringWithUTF8String:target];
+        NSURL *url = nsPath ? [NSURL fileURLWithPath:nsPath] : [NSURL fileURLWithPath:@"/"];
+
+        NSNumber *totalNum = nil;
+        NSNumber *availNum = nil;
+        NSNumber *importantNum = nil;
+
+        [url getResourceValue:&totalNum forKey:NSURLVolumeTotalCapacityKey error:nil];
+        [url getResourceValue:&availNum forKey:NSURLVolumeAvailableCapacityKey error:nil];
+        [url getResourceValue:&importantNum forKey:NSURLVolumeAvailableCapacityForImportantUsageKey error:nil];
+
+        uint64_t total = totalNum ? [totalNum unsignedLongLongValue] : 0;
+        uint64_t avail = availNum ? [availNum unsignedLongLongValue] : 0;
+        uint64_t important = importantNum ? [importantNum unsignedLongLongValue] : avail;
+
+        if (total == 0) {
+            struct statfs sfs;
+            if (statfs(target, &sfs) == 0) {
+                total = (uint64_t)sfs.f_blocks * (uint64_t)sfs.f_bsize;
+                avail = (uint64_t)sfs.f_bavail * (uint64_t)sfs.f_bsize;
+                important = avail;
+            } else {
+                return -1;
+            }
+        }
+
+        out->total_bytes = total;
+        out->free_bytes = avail;
+        out->available_important_bytes = important;
+        out->purgeable_bytes = (important > avail) ? (important - avail) : 0;
+        out->used_bytes = (total > avail) ? (total - avail) : 0;
+        return 0;
+    }
+}
+
+static pthread_mutex_t g_cpu_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t g_prev_user = 0;
+static uint64_t g_prev_sys = 0;
+static uint64_t g_prev_idle = 0;
+static uint64_t g_prev_nice = 0;
+static int g_has_prev_cpu = 0;
+
+int32_t bc_get_system_metrics(BcSystemMetrics *out) {
+    if (!out) return -1;
+    memset(out, 0, sizeof(*out));
+    out->battery_pct = -1;
+    out->battery_charging = -1;
+
+    @autoreleasepool {
+        uint64_t mem_total = 0;
+        size_t sz = sizeof(mem_total);
+        if (sysctlbyname("hw.memsize", &mem_total, &sz, NULL, 0) == 0) {
+            out->mem_total = mem_total;
+        }
+
+        mach_port_t host = mach_host_self();
+        vm_size_t page_size = 4096;
+        host_page_size(host, &page_size);
+
+        vm_statistics64_data_t vm;
+        mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+        if (host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&vm, &count) == KERN_SUCCESS) {
+            uint64_t ps = (uint64_t)page_size;
+            uint64_t wired = (uint64_t)vm.wire_count * ps;
+            uint64_t compressed = (uint64_t)vm.compressor_page_count * ps;
+            uint64_t active = (uint64_t)vm.active_count * ps;
+            uint64_t internal = (uint64_t)vm.internal_page_count * ps;
+            uint64_t purgeable = (uint64_t)vm.purgeable_count * ps;
+            uint64_t external = (uint64_t)vm.external_page_count * ps;
+            uint64_t app_mem = (internal > purgeable) ? (internal - purgeable) : active;
+            uint64_t used = app_mem + wired + compressed;
+            if (out->mem_total > 0 && used > out->mem_total) {
+                used = out->mem_total;
+            }
+            out->mem_wired = wired;
+            out->mem_compressed = compressed;
+            out->mem_cached = external + purgeable;
+            out->mem_used = used;
+            out->mem_free = (out->mem_total > used) ? (out->mem_total - used) : 0;
+        }
+
+        host_cpu_load_info_data_t cpu;
+        mach_msg_type_number_t cpu_count = HOST_CPU_LOAD_INFO_COUNT;
+        if (host_statistics(host, HOST_CPU_LOAD_INFO, (host_info_t)&cpu, &cpu_count) == KERN_SUCCESS) {
+            uint64_t u = cpu.cpu_ticks[CPU_STATE_USER];
+            uint64_t s = cpu.cpu_ticks[CPU_STATE_SYSTEM];
+            uint64_t id = cpu.cpu_ticks[CPU_STATE_IDLE];
+            uint64_t n = cpu.cpu_ticks[CPU_STATE_NICE];
+
+            pthread_mutex_lock(&g_cpu_mu);
+            if (g_has_prev_cpu) {
+                uint64_t du = (u >= g_prev_user) ? (u - g_prev_user) : 0;
+                uint64_t ds = (s >= g_prev_sys) ? (s - g_prev_sys) : 0;
+                uint64_t did = (id >= g_prev_idle) ? (id - g_prev_idle) : 0;
+                uint64_t dn = (n >= g_prev_nice) ? (n - g_prev_nice) : 0;
+                uint64_t tot = du + ds + did + dn;
+                if (tot > 0) {
+                    out->cpu_user_pct = 100.0 * (double)(du + dn) / (double)tot;
+                    out->cpu_sys_pct = 100.0 * (double)ds / (double)tot;
+                    out->cpu_idle_pct = 100.0 * (double)did / (double)tot;
+                } else {
+                    out->cpu_idle_pct = 100.0;
+                }
+            } else {
+                uint64_t tot = u + s + id + n;
+                if (tot > 0) {
+                    out->cpu_user_pct = 100.0 * (double)(u + n) / (double)tot;
+                    out->cpu_sys_pct = 100.0 * (double)s / (double)tot;
+                    out->cpu_idle_pct = 100.0 * (double)id / (double)tot;
+                }
+                g_has_prev_cpu = 1;
+            }
+            g_prev_user = u;
+            g_prev_sys = s;
+            g_prev_idle = id;
+            g_prev_nice = n;
+            pthread_mutex_unlock(&g_cpu_mu);
+        }
+
+        NSProcessInfo *pi = [NSProcessInfo processInfo];
+        out->cpu_cores = (uint32_t)[pi processorCount];
+        out->thermal_state = (uint32_t)[pi thermalState];
+        out->uptime_secs = (uint64_t)[pi systemUptime];
+
+        CFTypeRef blob = IOPSCopyPowerSourcesInfo();
+        if (blob) {
+            CFArrayRef list = IOPSCopyPowerSourcesList(blob);
+            if (list) {
+                CFIndex n = CFArrayGetCount(list);
+                for (CFIndex i = 0; i < n; ++i) {
+                    CFDictionaryRef desc = IOPSGetPowerSourceDescription(blob, CFArrayGetValueAtIndex(list, i));
+                    if (!desc) continue;
+                    CFNumberRef cur = CFDictionaryGetValue(desc, CFSTR(kIOPSCurrentCapacityKey));
+                    CFNumberRef max = CFDictionaryGetValue(desc, CFSTR(kIOPSMaxCapacityKey));
+                    if (cur && max) {
+                        int cval = 0, mval = 0;
+                        CFNumberGetValue(cur, kCFNumberIntType, &cval);
+                        CFNumberGetValue(max, kCFNumberIntType, &mval);
+                        if (mval > 0) {
+                            out->battery_pct = (cval * 100) / mval;
+                        }
+                    }
+                    CFBooleanRef chg = CFDictionaryGetValue(desc, CFSTR(kIOPSIsChargingKey));
+                    CFStringRef state = CFDictionaryGetValue(desc, CFSTR(kIOPSPowerSourceStateKey));
+                    if (chg && CFBooleanGetValue(chg)) {
+                        out->battery_charging = 1;
+                    } else if (state && CFStringCompare(state, CFSTR(kIOPSACPowerValue), 0) == kCFCompareEqualTo) {
+                        out->battery_charging = 1;
+                    } else {
+                        out->battery_charging = 0;
+                    }
+                    break;
+                }
+                CFRelease(list);
+            }
+            CFRelease(blob);
+        }
+        return 0;
+    }
+}
+
+int32_t bc_lstat_info(
+    const uint8_t *path_ptr,
+    size_t path_len,
+    uint64_t *out_allocated,
+    uint64_t *out_logical,
+    uint64_t *out_mtime_secs,
+    uint8_t *out_kind
+) {
+    char cpath[2048];
+    if (bc_to_cpath(path_ptr, path_len, cpath, sizeof(cpath)) != 0) return -1;
+    struct stat st;
+    if (lstat(cpath, &st) != 0) return -1;
+
+    uint64_t logical = st.st_size > 0 ? (uint64_t)st.st_size : 0;
+    if (out_allocated) {
+        uint64_t alloc = (uint64_t)st.st_blocks * 512ULL;
+        *out_allocated = (alloc > 0) ? alloc : logical;
+    }
+    if (out_logical) {
+        *out_logical = logical;
+    }
+    if (out_mtime_secs) {
+        *out_mtime_secs = st.st_mtimespec.tv_sec > 0 ? (uint64_t)st.st_mtimespec.tv_sec : 0;
+    }
+    if (out_kind) {
+        if (S_ISLNK(st.st_mode)) {
+            *out_kind = 3;
+        } else if (S_ISDIR(st.st_mode)) {
+            *out_kind = 2;
+        } else if (S_ISREG(st.st_mode)) {
+            *out_kind = 1;
+        } else {
+            *out_kind = 0;
+        }
+    }
+    return 0;
+}
+
+int32_t bc_read_app_plist(
+    const uint8_t *app_ptr,
+    size_t app_len,
+    uint8_t *out_buf,
+    size_t out_cap
+) {
+    if (!app_ptr || app_len == 0 || !out_buf || out_cap == 0) return -1;
+    @autoreleasepool {
+        NSString *nsApp = bc_nsstring(app_ptr, app_len);
+        if (!nsApp || nsApp.length == 0) return -1;
+        NSString *plistPath = [nsApp stringByAppendingPathComponent:@"Contents/Info.plist"];
+        NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:plistPath];
+        if (!dict || ![dict isKindOfClass:[NSDictionary class]]) return -1;
+
+        NSString *name = dict[@"CFBundleDisplayName"];
+        if (![name isKindOfClass:[NSString class]] || name.length == 0) {
+            name = dict[@"CFBundleName"];
+        }
+        if (![name isKindOfClass:[NSString class]] || name.length == 0) {
+            name = [[nsApp lastPathComponent] stringByDeletingPathExtension];
+        }
+        NSString *bundleId = [dict[@"CFBundleIdentifier"] isKindOfClass:[NSString class]] ? dict[@"CFBundleIdentifier"] : @"";
+        NSString *version = [dict[@"CFBundleShortVersionString"] isKindOfClass:[NSString class]] ? dict[@"CFBundleShortVersionString"] : @"";
+        if (version.length == 0 && [dict[@"CFBundleVersion"] isKindOfClass:[NSString class]]) {
+            version = dict[@"CFBundleVersion"];
+        }
+        NSString *exec = [dict[@"CFBundleExecutable"] isKindOfClass:[NSString class]] ? dict[@"CFBundleExecutable"] : @"";
+        NSString *minOs = [dict[@"LSMinimumSystemVersion"] isKindOfClass:[NSString class]] ? dict[@"LSMinimumSystemVersion"] : @"";
+
+        size_t pos = 0;
+        bc_append_sanitized(out_buf, out_cap, &pos, [name UTF8String]);
+        bc_append_byte(out_buf, out_cap, &pos, '\t');
+        bc_append_sanitized(out_buf, out_cap, &pos, [bundleId UTF8String]);
+        bc_append_byte(out_buf, out_cap, &pos, '\t');
+        bc_append_sanitized(out_buf, out_cap, &pos, [version UTF8String]);
+        bc_append_byte(out_buf, out_cap, &pos, '\t');
+        bc_append_sanitized(out_buf, out_cap, &pos, [exec UTF8String]);
+        bc_append_byte(out_buf, out_cap, &pos, '\t');
+        bc_append_sanitized(out_buf, out_cap, &pos, [minOs UTF8String]);
+        return (int32_t)pos;
+    }
+}
+
+int32_t bc_is_app_running(const uint8_t *bid_ptr, size_t bid_len) {
+    if (!bid_ptr || bid_len == 0) return 0;
+    @autoreleasepool {
+        NSString *bid = bc_nsstring(bid_ptr, bid_len);
+        if (!bid || bid.length == 0) return 0;
+        NSArray<NSRunningApplication *> *apps = [NSRunningApplication runningApplicationsWithBundleIdentifier:bid];
+        return (apps && apps.count > 0) ? 1 : 0;
+    }
+}
+
+typedef struct {
+    int32_t pid;
+    uint64_t rss;
+    uint64_t cpu_ms;
+    int32_t threads;
+    char name[128];
+    char path[PROC_PIDPATHINFO_MAXSIZE];
+} BcProcRow;
+
+static int bc_cmp_proc_desc(const void *a, const void *b) {
+    const BcProcRow *pa = (const BcProcRow *)a;
+    const BcProcRow *pb = (const BcProcRow *)b;
+    if (pb->rss > pa->rss) return 1;
+    if (pb->rss < pa->rss) return -1;
+    if (pb->cpu_ms > pa->cpu_ms) return 1;
+    if (pb->cpu_ms < pa->cpu_ms) return -1;
+    return pa->pid - pb->pid;
+}
+
+int32_t bc_list_processes(uint8_t *out_buf, size_t out_cap, uint32_t max_items) {
+    if (!out_buf || out_cap == 0) return -1;
+    if (max_items == 0) max_items = 40;
+    if (max_items > 128) max_items = 128;
+
+    int bytes = proc_listallpids(NULL, 0);
+    if (bytes <= 0) return -1;
+    int cap_pids = (bytes / (int)sizeof(pid_t)) + 64;
+    pid_t *pids = (pid_t *)calloc((size_t)cap_pids, sizeof(pid_t));
+    if (!pids) return -1;
+
+    int actual_bytes = proc_listallpids(pids, cap_pids * (int)sizeof(pid_t));
+    if (actual_bytes <= 0) {
+        free(pids);
+        return -1;
+    }
+    int count = actual_bytes / (int)sizeof(pid_t);
+    BcProcRow *rows = (BcProcRow *)calloc((size_t)count, sizeof(BcProcRow));
+    if (!rows) {
+        free(pids);
+        return -1;
+    }
+
+    int valid = 0;
+    for (int i = 0; i < count; ++i) {
+        pid_t pid = pids[i];
+        if (pid <= 0) continue;
+
+        struct proc_taskinfo ti;
+        memset(&ti, 0, sizeof(ti));
+        int r = proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &ti, sizeof(ti));
+        if (r != (int)sizeof(ti)) continue;
+
+        BcProcRow *row = &rows[valid];
+        row->pid = (int32_t)pid;
+        row->rss = (uint64_t)ti.pti_resident_size;
+        row->cpu_ms = (uint64_t)((ti.pti_total_user + ti.pti_total_system) / 1000000ULL);
+        row->threads = ti.pti_threadnum;
+        row->name[0] = '\0';
+        row->path[0] = '\0';
+
+        proc_name(pid, row->name, (uint32_t)sizeof(row->name));
+        proc_pidpath(pid, row->path, (uint32_t)sizeof(row->path));
+        if (row->name[0] == '\0' && row->path[0] != '\0') {
+            const char *slash = strrchr(row->path, '/');
+            snprintf(row->name, sizeof(row->name), "%s", slash ? slash + 1 : row->path);
+        }
+        if (row->name[0] == '\0') {
+            snprintf(row->name, sizeof(row->name), "pid-%d", (int)pid);
+        }
+        valid++;
+    }
+
+    qsort(rows, (size_t)valid, sizeof(BcProcRow), bc_cmp_proc_desc);
+
+    int emit = valid < (int)max_items ? valid : (int)max_items;
+    size_t pos = 0;
+    for (int i = 0; i < emit; ++i) {
+        char numbuf[96];
+        snprintf(
+            numbuf,
+            sizeof(numbuf),
+            "%d\t%llu\t%llu\t%d\t",
+            rows[i].pid,
+            (unsigned long long)rows[i].rss,
+            (unsigned long long)rows[i].cpu_ms,
+            rows[i].threads
+        );
+        if (pos + strlen(numbuf) + 16 >= out_cap) break;
+        bc_append_raw(out_buf, out_cap, &pos, numbuf);
+        bc_append_sanitized(out_buf, out_cap, &pos, rows[i].name);
+        bc_append_byte(out_buf, out_cap, &pos, '\t');
+        bc_append_sanitized(out_buf, out_cap, &pos, rows[i].path);
+        bc_append_byte(out_buf, out_cap, &pos, '\n');
+    }
+
+    free(rows);
+    free(pids);
+    return (int32_t)pos;
+}

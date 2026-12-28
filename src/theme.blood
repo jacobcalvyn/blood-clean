@@ -1,0 +1,418 @@
+/// Native macOS Aqua Light & Dark design system for Blood Clean.
+/// Defaults to crisp Apple Light Mode (porcelain canvas + pure white panels + Apple System Blue/Teal),
+/// with 1-click live switching to Dark Mode synchronized with `NSWindow` Aqua/DarkAqua chrome.
+namespace blood_clean
+
+pub struct Palette {
+    pub dark: bool
+    pub canvas: ui.Color
+    pub sidebar: ui.Color
+    pub panel: ui.Color
+    pub surface_alt: ui.Color
+    pub hover: ui.Color
+    pub selected: ui.Color
+    pub track: ui.Color
+    pub hairline: ui.Color
+    pub hairline_subtle: ui.Color
+    pub hairline_strong: ui.Color
+    pub ink_primary: ui.Color
+    pub ink_secondary: ui.Color
+    pub ink_muted: ui.Color
+    pub ink_on_accent: ui.Color
+    pub accent: ui.Color
+    pub accent_hover: ui.Color
+    pub accent_pressed: ui.Color
+    pub teal: ui.Color
+    pub ok: ui.Color
+    pub warn: ui.Color
+    pub danger: ui.Color
+}
+
+/// Returns the calibrated macOS Aqua Light or Dark palette.
+pub fn palette(dark: bool) -> Palette {
+    if dark {
+        Palette {
+            dark: true,
+            canvas: ui.Color.from_rgb(0x151619u32, 1.0f32),
+            sidebar: ui.Color.from_rgb(0x1C1D22u32, 1.0f32),
+            panel: ui.Color.from_rgb(0x202228u32, 1.0f32),
+            surface_alt: ui.Color.from_rgb(0x2A2D36u32, 1.0f32),
+            hover: ui.Color.from_rgb(0xFFFFFFu32, 0.065f32),
+            selected: ui.Color.from_rgb(0x0A84FFu32, 0.20f32),
+            track: ui.Color.from_rgb(0xFFFFFFu32, 0.10f32),
+            hairline: ui.Color.from_rgb(0xFFFFFFu32, 0.11f32),
+            hairline_subtle: ui.Color.from_rgb(0xFFFFFFu32, 0.065f32),
+            hairline_strong: ui.Color.from_rgb(0xFFFFFFu32, 0.20f32),
+            ink_primary: ui.Color.from_rgb(0xF5F5F7u32, 1.0f32),
+            ink_secondary: ui.Color.from_rgb(0xA6A8B3u32, 1.0f32),
+            ink_muted: ui.Color.from_rgb(0x7A7D8Au32, 1.0f32),
+            ink_on_accent: ui.Color.from_rgb(0xFFFFFFu32, 1.0f32),
+            accent: ui.Color.from_rgb(0x0A84FFu32, 1.0f32),
+            accent_hover: ui.Color.from_rgb(0x2694FFu32, 1.0f32),
+            accent_pressed: ui.Color.from_rgb(0x006CE0u32, 1.0f32),
+            teal: ui.Color.from_rgb(0x32ADE6u32, 1.0f32),
+            ok: ui.Color.from_rgb(0x30D158u32, 1.0f32),
+            warn: ui.Color.from_rgb(0xFF9F0Au32, 1.0f32),
+            danger: ui.Color.from_rgb(0xFF453Au32, 1.0f32),
+        }
+    } else {
+        Palette {
+            dark: false,
+            canvas: ui.Color.from_rgb(0xF5F5F7u32, 1.0f32),
+            sidebar: ui.Color.from_rgb(0xECEEF2u32, 1.0f32),
+            panel: ui.Color.from_rgb(0xFFFFFFu32, 1.0f32),
+            surface_alt: ui.Color.from_rgb(0xECEDF0u32, 1.0f32),
+            hover: ui.Color.from_rgb(0x000000u32, 0.048f32),
+            selected: ui.Color.from_rgb(0x007AFFu32, 0.13f32),
+            track: ui.Color.from_rgb(0x000000u32, 0.085f32),
+            hairline: ui.Color.from_rgb(0x000000u32, 0.095f32),
+            hairline_subtle: ui.Color.from_rgb(0x000000u32, 0.055f32),
+            hairline_strong: ui.Color.from_rgb(0x000000u32, 0.16f32),
+            ink_primary: ui.Color.from_rgb(0x1D1D1Fu32, 1.0f32),
+            ink_secondary: ui.Color.from_rgb(0x515154u32, 1.0f32),
+            ink_muted: ui.Color.from_rgb(0x86868Bu32, 1.0f32),
+            ink_on_accent: ui.Color.from_rgb(0xFFFFFFu32, 1.0f32),
+            accent: ui.Color.from_rgb(0x007AFFu32, 1.0f32),
+            accent_hover: ui.Color.from_rgb(0x0066DBu32, 1.0f32),
+            accent_pressed: ui.Color.from_rgb(0x0055B8u32, 1.0f32),
+            teal: ui.Color.from_rgb(0x0099A8u32, 1.0f32),
+            ok: ui.Color.from_rgb(0x1F9D45u32, 1.0f32),
+            warn: ui.Color.from_rgb(0xC96F00u32, 1.0f32),
+            danger: ui.Color.from_rgb(0xD92D20u32, 1.0f32),
+        }
+    }
+}
+
+pub fn ui_theme_of(dark: bool) -> ui.tokens.Theme {
+    if dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+}
+
+/// Calibrated macOS chart palette (Apple Storage / DaisyDisk inspired, legible in both Light & Dark).
+pub fn chart_color(p: Palette, slot: u32) -> ui.Color {
+    let m = slot % 6u32
+    if m == 0u32 {
+        p.accent                                    // System Blue
+    } else if m == 1u32 {
+        p.teal                                      // System Teal
+    } else if m == 2u32 {
+        if p.dark { ui.Color.from_rgb(0x30D158u32, 1.0f32) } else { ui.Color.from_rgb(0x28A745u32, 1.0f32) } // Green
+    } else if m == 3u32 {
+        if p.dark { ui.Color.from_rgb(0xFF9F0Au32, 1.0f32) } else { ui.Color.from_rgb(0xE08600u32, 1.0f32) } // Amber
+    } else if m == 4u32 {
+        if p.dark { ui.Color.from_rgb(0xFF6482u32, 1.0f32) } else { ui.Color.from_rgb(0xE04868u32, 1.0f32) } // Coral
+    } else {
+        if p.dark { ui.Color.from_rgb(0x8E8E93u32, 1.0f32) } else { ui.Color.from_rgb(0x98989Fu32, 1.0f32) } // System Gray
+    }
+}
+
+// Typography Styles
+
+pub fn st_display<Msg>(mut v: ui.View<Msg>, p: Palette, size_pt: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        color: .Some(p.ink_primary),
+        font: ui.Font {
+            size_pt,
+            face: ui.FACE_BOLD,
+            explicit_face: true,
+            tabular_digits: true,
+            letter_spacing: -0.7f32,
+        },
+    })
+}
+
+pub fn st_title<Msg>(mut v: ui.View<Msg>, p: Palette, size_pt: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        color: .Some(p.ink_primary),
+        font: ui.Font {
+            size_pt,
+            face: ui.FACE_SEMIBOLD,
+            explicit_face: true,
+            letter_spacing: -0.3f32,
+        },
+    })
+}
+
+pub fn st_heading<Msg>(mut v: ui.View<Msg>, p: Palette, size_pt: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        color: .Some(p.ink_primary),
+        font: ui.Font { size_pt, face: ui.FACE_MEDIUM, explicit_face: true },
+    })
+}
+
+pub fn st_body<Msg>(mut v: ui.View<Msg>, p: Palette, size_pt: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        color: .Some(p.ink_secondary),
+        font: ui.Font { size_pt, face: ui.FACE_REGULAR, explicit_face: true },
+    })
+}
+
+pub fn st_muted<Msg>(mut v: ui.View<Msg>, p: Palette, size_pt: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        color: .Some(p.ink_muted),
+        font: ui.Font { size_pt, face: ui.FACE_REGULAR, explicit_face: true },
+    })
+}
+
+pub fn st_col_header<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        color: .Some(p.ink_muted),
+        font: ui.Font {
+            size_pt: 10.5f32,
+            face: ui.FACE_SEMIBOLD,
+            explicit_face: true,
+            letter_spacing: 0.6f32,
+        },
+    })
+}
+
+pub fn st_col_header_right<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        color: .Some(p.ink_muted),
+        font: ui.Font {
+            size_pt: 10.5f32,
+            face: ui.FACE_SEMIBOLD,
+            explicit_face: true,
+            letter_spacing: 0.6f32,
+            align: .Right,
+        },
+    })
+}
+
+pub fn st_mono<Msg>(mut v: ui.View<Msg>, size_pt: f32, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style {
+        color: .Some(color),
+        font: ui.Font {
+            size_pt,
+            face: ui.FACE_TABULAR_MONO,
+            explicit_face: true,
+            tabular_digits: true,
+        },
+    })
+}
+
+pub fn st_mono_right<Msg>(mut v: ui.View<Msg>, size_pt: f32, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style {
+        color: .Some(color),
+        font: ui.Font {
+            size_pt,
+            face: ui.FACE_TABULAR_MONO,
+            explicit_face: true,
+            tabular_digits: true,
+            align: .Right,
+        },
+    })
+}
+
+// Single-Level Clean macOS Panel
+pub fn st_panel<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.panel),
+        border: .Some(p.hairline),
+        border_w: 1.0f32,
+        radius: 10.0f32,
+        corners: .Squircle,
+    })
+}
+
+// Structural Hairline Rules
+
+pub fn draw_h_rule<Msg>(mut v: ui.View<Msg>, key: str, p: Palette) {
+    let st = v.style(ui.Style { bg: .Some(p.hairline) })
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0f32 }, style: st })
+}
+
+pub fn draw_h_rule_subtle<Msg>(mut v: ui.View<Msg>, key: str, p: Palette) {
+    let st = v.style(ui.Style { bg: .Some(p.hairline_subtle) })
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0f32 }, style: st })
+}
+
+pub fn draw_v_rule<Msg>(mut v: ui.View<Msg>, key: str, p: Palette) {
+    let st = v.style(ui.Style { bg: .Some(p.hairline) })
+    v.rect(key, ui.Box { w: .Fixed { pt: 1.0f32 }, h: .Fill, style: st })
+}
+
+// Native macOS Controls
+
+pub fn st_btn_primary<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.accent),
+        hover_bg: .Some(p.accent_hover),
+        pressed_bg: .Some(p.accent_pressed),
+        color: .Some(p.ink_on_accent),
+        font: ui.Font { size_pt: 12.5f32, face: ui.FACE_SEMIBOLD, explicit_face: true },
+        pad: ui.Insets.xy(14.0f32, 7.0f32),
+        radius: 6.0f32,
+        corners: .Rounded,
+    })
+}
+
+pub fn st_btn_secondary<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    let bg = if p.dark { p.surface_alt } else { p.panel }
+    let hov = if p.dark { ui.Color.from_rgb(0x323642u32, 1.0f32) } else { ui.Color.from_rgb(0xF0F1F5u32, 1.0f32) }
+    v.style(ui.Style {
+        bg: .Some(bg),
+        hover_bg: .Some(hov),
+        pressed_bg: .Some(p.surface_alt),
+        border: .Some(p.hairline_strong),
+        border_w: 1.0f32,
+        color: .Some(p.ink_primary),
+        font: ui.Font { size_pt: 12.0f32, face: ui.FACE_MEDIUM, explicit_face: true },
+        pad: ui.Insets.xy(11.0f32, 6.0f32),
+        radius: 6.0f32,
+        corners: .Rounded,
+    })
+}
+
+pub fn st_btn_ghost<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(p.hover),
+        pressed_bg: .Some(p.selected),
+        color: .Some(p.ink_secondary),
+        hover_color: .Some(p.ink_primary),
+        font: ui.Font { size_pt: 11.5f32, face: ui.FACE_MEDIUM, explicit_face: true },
+        pad: ui.Insets.xy(8.0f32, 4.0f32),
+        radius: 5.0f32,
+        corners: .Rounded,
+    })
+}
+
+pub fn st_btn_danger_ghost<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(p.danger.with_alpha(0.12f32)),
+        pressed_bg: .Some(p.danger.with_alpha(0.20f32)),
+        color: .Some(p.danger),
+        font: ui.Font { size_pt: 11.5f32, face: ui.FACE_MEDIUM, explicit_face: true },
+        pad: ui.Insets.xy(8.0f32, 4.0f32),
+        radius: 5.0f32,
+        corners: .Rounded,
+    })
+}
+
+pub fn st_btn_danger<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.danger.with_alpha(if p.dark { 0.18f32 } else { 0.10f32 })),
+        hover_bg: .Some(p.danger.with_alpha(if p.dark { 0.28f32 } else { 0.17f32 })),
+        pressed_bg: .Some(p.danger.with_alpha(if p.dark { 0.38f32 } else { 0.24f32 })),
+        border: .Some(p.danger.with_alpha(0.40f32)),
+        border_w: 1.0f32,
+        color: .Some(p.danger),
+        font: ui.Font { size_pt: 12.0f32, face: ui.FACE_SEMIBOLD, explicit_face: true },
+        pad: ui.Insets.xy(12.0f32, 6.0f32),
+        radius: 6.0f32,
+        corners: .Rounded,
+    })
+}
+
+/// Native macOS segmented tab button.
+pub fn st_tab_item<Msg>(mut v: ui.View<Msg>, p: Palette, active: bool) -> ui.StyleId {
+    let act_bg = if p.dark { p.surface_alt } else { p.panel }
+    v.style(ui.Style {
+        bg: .Some(if active { act_bg } else { ui.Color.clear() }),
+        hover_bg: .Some(if active { act_bg } else { p.hover }),
+        border: .Some(if active { p.hairline_strong } else { ui.Color.clear() }),
+        border_w: 1.0f32,
+        color: .Some(if active { p.ink_primary } else { p.ink_secondary }),
+        font: ui.Font { size_pt: 12.0f32, face: if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, explicit_face: true },
+        pad: ui.Insets.xy(10.0f32, 5.0f32),
+        radius: 6.0f32,
+        corners: .Rounded,
+    })
+}
+
+/// Flat list row with quiet hover and selection tint.
+pub fn st_table_row<Msg>(mut v: ui.View<Msg>, p: Palette, selected: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(if selected { p.selected } else { ui.Color.clear() }),
+        hover_bg: .Some(if selected { p.selected } else { p.hover }),
+        radius: 6.0f32,
+        corners: .Rounded,
+    })
+}
+
+/// Compact 4px inline semantic tag with high legibility in both Light and Dark modes.
+pub fn draw_inline_tag<Msg>(mut v: ui.View<Msg>, key: str, p: Palette, label: str, tint: ui.Color) {
+    let text_col = if p.dark {
+        ui.Color.mix_srgb(tint, p.ink_primary, 0.22f32)
+    } else {
+        tint
+    }
+    let st = v.style(ui.Style {
+        bg: .Some(tint.with_alpha(if p.dark { 0.16f32 } else { 0.12f32 })),
+        color: .Some(text_col),
+        font: ui.Font { size_pt: 10.5f32, face: ui.FACE_SEMIBOLD, explicit_face: true },
+        pad: ui.Insets.xy(6.0f32, 2.0f32),
+        radius: 4.0f32,
+        corners: .Rounded,
+    })
+    v.text_box(key, label, .Hug, .Hug, st)
+}
+
+/// Slim 5px horizontal progress track.
+pub fn draw_slim_bar<Msg>(mut v: ui.View<Msg>, key: str, p: Palette, ratio: f32, width: f32, fill: ui.Color) {
+    let clamped = if ratio < 0.0f32 { 0.0f32 } else if ratio > 1.0f32 { 1.0f32 } else { ratio }
+    let fill_w = clamped * width
+    let track_st = v.style(ui.Style { bg: .Some(p.track), radius: 2.5f32, corners: .Rounded })
+    let fill_st = v.style(ui.Style { bg: .Some(fill), radius: 2.5f32, corners: .Rounded })
+    v.stack(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 5.0f32 }, style: track_st }) { mut v =>
+        if fill_w >= 2.0f32 {
+            v.rect("f", ui.Box { w: .Fixed { pt: fill_w }, h: .Fixed { pt: 5.0f32 }, style: fill_st })
+        }
+    }
+}
+
+/// Precision 16x16 native macOS checkbox (exact fixed width — never stretches).
+pub fn draw_checkbox<Msg>(mut v: ui.View<Msg>, key: str, p: Palette, state: ui.kit.CheckState, move msg: Msg) {
+    let filled = !(state is .Unchecked)
+    let empty_bg = if p.dark { p.surface_alt } else { p.panel }
+    let empty_border = if p.dark { p.hairline_strong } else { ui.Color.from_rgb(0xBCC2CCu32, 1.0f32) }
+    let box_st = v.style(ui.Style {
+        bg: .Some(if filled { p.accent } else { empty_bg }),
+        hover_bg: .Some(if filled { p.accent_hover } else { p.surface_alt }),
+        border: .Some(if filled { p.accent } else { empty_border }),
+        border_w: 1.0f32,
+        radius: 4.0f32,
+        corners: .Rounded,
+    })
+    v.stack(key, ui.Box { w: .Fixed { pt: 16.0f32 }, h: .Fixed { pt: 16.0f32 }, style: box_st }) { mut v =>
+        v.on_click(move msg)
+        if filled {
+            let sym = if state is .Indeterminate { "minus" } else { "checkmark" }
+            v.col("ic_c", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.system_symbol("sym", sym, 11.0f32, 9.5f32, 2u8, .Color { color: p.ink_on_accent })
+            }
+        }
+    }
+}
+
+/// Precision flush-aligned macOS toggle row.
+pub fn draw_toggle_row<Msg>(mut v: ui.View<Msg>, key: str, p: Palette, label: str, on: bool, move msg: Msg) {
+    v.row(key, ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+        v.on_click(move msg)
+        let lbl_st = st_heading(mut v, p, 12.0f32)
+        v.text_box("lbl", label, .Hug, .Hug, lbl_st)
+
+        let off_bg = if p.dark { p.surface_alt } else { ui.Color.from_rgb(0xD2D4DCu32, 1.0f32) }
+        let track_st = v.style(ui.Style {
+            bg: .Some(if on { p.accent } else { off_bg }),
+            radius: 9.0f32,
+            corners: .Capsule,
+            pad: ui.Insets.all(2.0f32),
+        })
+        let knob_st = v.style(ui.Style {
+            bg: .Some(p.ink_on_accent),
+            radius: 7.0f32,
+            corners: .Circle,
+        })
+        v.row("trk", ui.Box {
+            w: .Fixed { pt: 32.0f32 },
+            h: .Fixed { pt: 18.0f32 },
+            justify: if on { .End } else { .Start },
+            align: .Center,
+            style: track_st,
+        }) { mut v =>
+            v.rect("kn", ui.Box { w: .Fixed { pt: 14.0f32 }, h: .Fixed { pt: 14.0f32 }, style: knob_st })
+        }
+    }
+}

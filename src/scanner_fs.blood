@@ -1,0 +1,167 @@
+/// Fast, symlink-safe recursive directory sizing and file enumeration.
+/// Uses `MacSys.lstat_info` for exact APFS allocated block counts and never follows symlinks.
+namespace blood_clean
+
+@derive(Copy, Eq)
+pub struct TreeMeasure {
+    pub allocated_bytes: u64 = 0
+    pub logical_bytes: u64 = 0
+    pub file_count: u64 = 0
+    pub dir_count: u64 = 0
+    pub truncated: bool = false
+}
+
+pub struct ScannedFile {
+    pub path: str
+    pub name: str
+    pub allocated_bytes: u64
+    pub logical_bytes: u64
+    pub mtime_secs: u64
+}
+
+pub fn is_cancelled(cancel: std.sync.Shared<std.sync.Atomic<bool>>) -> bool {
+    cancel.with { a => a.load(.Relaxed) }
+}
+
+/// Measures a file or directory tree without following symlinks.
+/// Stops cleanly if `max_entries` is exceeded or `cancel` is triggered.
+pub fn measure_path(
+    root: str,
+    max_entries: u64,
+    max_depth: u32,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+) -> TreeMeasure needs { std.sys.Fs, MacSys } {
+    let total = TreeMeasure {}
+    let .Some(info) = lstat_path(root) else { return total }
+
+    if info.kind == KIND_SYMLINK {
+        return TreeMeasure { allocated_bytes: info.allocated, logical_bytes: info.logical, file_count: 1 }
+    }
+    if info.kind != KIND_DIR {
+        return TreeMeasure { allocated_bytes: info.allocated, logical_bytes: info.logical, file_count: 1 }
+    }
+
+    // Iterative DFS stack to guarantee bounded call stack on deeply nested folders.
+    let dirs: Vec<str> = [root.clone()]
+    let depths: Vec<u32> = [0u32]
+    let visited: u64 = 0
+
+    while !dirs.is_empty() {
+        if is_cancelled(cancel) {
+            total.truncated = true
+            break
+        }
+        if visited >= max_entries {
+            total.truncated = true
+            break
+        }
+
+        let last_ix = dirs.len() - 1
+        let cur_dir = dirs[last_ix].clone()
+        let cur_depth = depths[last_ix]
+        dirs.truncate(last_ix)
+        depths.truncate(last_ix)
+        total.dir_count += 1
+
+        let entries = (try std.sys.Fs.list(cur_dir)).ok() ?? []
+        for entry in entries {
+            visited += 1
+            if visited >= max_entries {
+                total.truncated = true
+                break
+            }
+            let child = join_child(cur_dir, entry.name)
+            let .Some(st) = lstat_path(child) else { continue }
+            if st.kind == KIND_DIR {
+                if cur_depth < max_depth {
+                    dirs.push(move child)
+                    depths.push(cur_depth + 1u32)
+                }
+            } else if st.kind == KIND_FILE {
+                total.allocated_bytes += st.allocated
+                total.logical_bytes += st.logical
+                total.file_count += 1
+            } else {
+                total.file_count += 1
+            }
+        }
+    }
+    total
+}
+
+/// Collects regular files under `root` meeting `min_bytes` (symlink-safe, skips `.app` internals
+/// and heavy VCS/package directories when `skip_packages` is true).
+pub fn collect_regular_files(
+    root: str,
+    min_bytes: u64,
+    max_entries: u64,
+    max_depth: u32,
+    skip_packages: bool,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    mut out: Vec<ScannedFile>,
+) needs { std.sys.Fs, MacSys } {
+    let dirs: Vec<str> = [root.clone()]
+    let depths: Vec<u32> = [0u32]
+    let visited: u64 = 0
+
+    while !dirs.is_empty() {
+        if is_cancelled(cancel) { break }
+        if visited >= max_entries { break }
+
+        let last_ix = dirs.len() - 1
+        let cur_dir = dirs[last_ix].clone()
+        let cur_depth = depths[last_ix]
+        dirs.truncate(last_ix)
+        depths.truncate(last_ix)
+
+        let entries = (try std.sys.Fs.list(cur_dir)).ok() ?? []
+        for entry in entries {
+            visited += 1
+            if visited >= max_entries { break }
+            if skip_packages && should_skip_clutter_dir(entry.name) {
+                continue
+            }
+            let child = join_child(cur_dir, entry.name)
+            let .Some(st) = lstat_path(child) else { continue }
+            if st.kind == KIND_DIR {
+                if cur_depth < max_depth {
+                    dirs.push(move child)
+                    depths.push(cur_depth + 1u32)
+                }
+            } else if st.kind == KIND_FILE {
+                if st.logical >= min_bytes {
+                    out.push(ScannedFile {
+                        path: move child,
+                        name: entry.name.clone(),
+                        allocated_bytes: st.allocated,
+                        logical_bytes: st.logical,
+                        mtime_secs: st.mtime_secs,
+                    })
+                }
+            }
+        }
+    }
+}
+
+/// Joins a parent directory and a child entry name cleanly without double slashes.
+pub fn join_child(dir: str, name: str) -> str {
+    if dir == "/" {
+        "/$name"
+    } else if dir.ends_with("/") {
+        "$dir$name"
+    } else {
+        "$dir/$name"
+    }
+}
+
+priv fn should_skip_clutter_dir(name: str) -> bool {
+    name == ".git"
+        || name == "node_modules"
+        || name == ".Trash"
+        || name == "Library"
+        || name.ends_with(".photoslibrary")
+        || name.ends_with(".app")
+        || name.ends_with(".framework")
+        || name.ends_with(".xcodeproj")
+        || name.ends_with(".xcarchive")
+}

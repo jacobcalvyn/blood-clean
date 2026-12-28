@@ -1,0 +1,347 @@
+/// Module 1: System Junk & Cache Cleaner engine.
+/// Discovers reclaimable caches, logs, developer artifacts, browser caches, AI model caches,
+/// and user Trash items without touching user documents or sensitive credentials.
+namespace blood_clean
+
+@derive(Copy, Eq)
+pub enum JunkRisk {
+    Safe
+    Review
+}
+
+pub struct JunkItem {
+    pub name: str
+    pub path: str
+    pub size_bytes: u64
+    pub file_count: u64
+    pub selected: bool
+    pub is_trash_entry: bool = false
+    pub note: str = ""
+}
+
+pub struct JunkCategory {
+    pub id: str
+    pub title: str
+    pub subtitle: str
+    pub badge: str
+    pub risk: JunkRisk
+    pub items: Vec<JunkItem> = []
+    pub total_bytes: u64 = 0
+}
+
+pub struct JunkScanReport {
+    pub categories: Vec<JunkCategory> = []
+    pub total_bytes: u64 = 0
+    pub selected_bytes: u64 = 0
+    pub item_count: u64 = 0
+    pub elapsed_ms: u64 = 0
+}
+
+pub fn JunkCategory.selected_bytes(c: JunkCategory) -> u64 {
+    let sum: u64 = 0
+    for item in c.items {
+        if item.selected {
+            sum += item.size_bytes
+        }
+    }
+    sum
+}
+
+pub fn JunkCategory.selected_count(c: JunkCategory) -> u64 {
+    let n: u64 = 0
+    for item in c.items {
+        if item.selected { n += 1 }
+    }
+    n
+}
+
+pub fn JunkScanReport.recompute_totals(mut r: JunkScanReport) {
+    let total: u64 = 0
+    let sel: u64 = 0
+    let count: u64 = 0
+    for ci in 0..r.categories.len() {
+        let cat_total: u64 = 0
+        let item_len = r.categories[ci].items.len()
+        for ii in 0..item_len {
+            let sz = r.categories[ci].items[ii].size_bytes
+            cat_total += sz
+            count += 1
+            if r.categories[ci].items[ii].selected {
+                sel += sz
+            }
+        }
+        r.categories[ci].total_bytes = cat_total
+        total += cat_total
+    }
+    r.total_bytes = total
+    r.selected_bytes = sel
+    r.item_count = count
+}
+
+priv struct CategoryMeta {
+    id: str
+    title: str
+    subtitle: str
+    badge: str
+    risk: JunkRisk
+}
+
+/// Scans all macOS junk categories safely under the user's home directory.
+pub fn scan_system_junk(
+    home: str,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+) -> JunkScanReport needs { std.sys.Fs, MacSys } {
+    let t0 = std.perf.now_ns()
+    let cats: Vec<JunkCategory> = []
+
+    // 1. User Application Caches
+    let user_caches = scan_dir_children_as_category(
+        CategoryMeta {
+            id: "user_caches",
+            title: "User App Caches",
+            subtitle: "Temporary data stored by macOS apps that regenerates automatically",
+            badge: "Safe",
+            risk: .Safe,
+        },
+        "$home/Library/Caches",
+        true,
+        false,
+        cancel,
+    )
+    cats.push(move user_caches)
+
+    // 2. User System & App Logs
+    let user_logs = scan_dir_children_as_category(
+        CategoryMeta {
+            id: "user_logs",
+            title: "User App Logs",
+            subtitle: "Diagnostic logs and crash reports accumulated by desktop apps",
+            badge: "Safe",
+            risk: .Safe,
+        },
+        "$home/Library/Logs",
+        true,
+        false,
+        cancel,
+    )
+    cats.push(move user_logs)
+
+    // 3. Xcode & Apple Developer Junk
+    let xcode_roots: Vec<(str, str)> = [
+        ("Xcode DerivedData", "$home/Library/Developer/Xcode/DerivedData"),
+        ("Xcode Archives", "$home/Library/Developer/Xcode/Archives"),
+        ("iOS DeviceSupport", "$home/Library/Developer/Xcode/iOS DeviceSupport"),
+        ("watchOS DeviceSupport", "$home/Library/Developer/Xcode/watchOS DeviceSupport"),
+        ("CoreSimulator Caches", "$home/Library/Developer/CoreSimulator/Caches"),
+        ("SwiftPM Cache", "$home/Library/Caches/org.swift.swiftpm"),
+    ]
+    let xcode_cat = scan_explicit_targets(
+        CategoryMeta {
+            id: "xcode_dev",
+            title: "Xcode & Apple Dev Junk",
+            subtitle: "Build intermediates, simulator caches, and device symbol files",
+            badge: "Dev",
+            risk: .Safe,
+        },
+        xcode_roots,
+        true,
+        cancel,
+    )
+    cats.push(move xcode_cat)
+
+    // 4. Developer Package Caches
+    let dev_roots: Vec<(str, str)> = [
+        ("Homebrew Downloads", "$home/Library/Caches/Homebrew"),
+        ("npm Cache", "$home/.npm/_cacache"),
+        ("pnpm Store", "$home/Library/pnpm/store"),
+        ("Yarn Cache", "$home/Library/Caches/Yarn"),
+        ("Bun Install Cache", "$home/.bun/install/cache"),
+        ("Cargo Registry Cache", "$home/.cargo/registry/cache"),
+        ("Go Module Cache", "$home/go/pkg/mod/cache"),
+        ("pip Cache", "$home/Library/Caches/pip"),
+        ("uv Cache", "$home/.cache/uv"),
+        ("Gradle Caches", "$home/.gradle/caches"),
+        ("CocoaPods Cache", "$home/Library/Caches/CocoaPods"),
+    ]
+    let dev_cat = scan_explicit_targets(
+        CategoryMeta {
+            id: "dev_caches",
+            title: "Developer Package Caches",
+            subtitle: "Downloaded tarballs and build caches from package managers",
+            badge: "Dev",
+            risk: .Safe,
+        },
+        dev_roots,
+        true,
+        cancel,
+    )
+    cats.push(move dev_cat)
+
+    // 5. Browser Caches (strictly cache folders, never bookmarks/cookies/profiles)
+    let browser_roots: Vec<(str, str)> = [
+        ("Google Chrome Cache", "$home/Library/Caches/Google/Chrome"),
+        ("Safari Web Cache", "$home/Library/Caches/com.apple.Safari"),
+        ("Brave Browser Cache", "$home/Library/Caches/BraveSoftware"),
+        ("Arc Browser Cache", "$home/Library/Caches/company.thebrowser.Browser"),
+        ("Microsoft Edge Cache", "$home/Library/Caches/Microsoft Edge"),
+        ("Firefox Cache", "$home/Library/Caches/Firefox"),
+    ]
+    let browser_cat = scan_explicit_targets(
+        CategoryMeta {
+            id: "browser_caches",
+            title: "Browser Caches",
+            subtitle: "Cached web media and scripts; passwords, cookies, and history stay untouched",
+            badge: "Safe",
+            risk: .Safe,
+        },
+        browser_roots,
+        true,
+        cancel,
+    )
+    cats.push(move browser_cat)
+
+    // 6. AI & Local Model Caches (Review by default so large weights aren't trashed accidentally)
+    let ai_roots: Vec<(str, str)> = [
+        ("Hugging Face Hub Cache", "$home/.cache/huggingface/hub"),
+        ("PyTorch / Torch Cache", "$home/.cache/torch"),
+        ("Whisper Model Cache", "$home/.cache/whisper"),
+        ("Ollama Model Blobs", "$home/.ollama/models/blobs"),
+        ("LM Studio Cache", "$home/.cache/lm-studio"),
+    ]
+    let ai_cat = scan_explicit_targets(
+        CategoryMeta {
+            id: "ai_clutter",
+            title: "AI & Model Caches",
+            subtitle: "Downloaded weights and inference caches (unchecked by default for review)",
+            badge: "Review",
+            risk: .Review,
+        },
+        ai_roots,
+        false,
+        cancel,
+    )
+    cats.push(move ai_cat)
+
+    // 7. User Trash
+    let trash_cat = scan_dir_children_as_category(
+        CategoryMeta {
+            id: "user_trash",
+            title: "Trash Bins",
+            subtitle: "Files already placed in your macOS Trash waiting to be emptied",
+            badge: "Trash",
+            risk: .Safe,
+        },
+        "$home/.Trash",
+        true,
+        true,
+        cancel,
+    )
+    cats.push(move trash_cat)
+
+    let report = JunkScanReport { categories: move cats }
+    report.recompute_totals()
+    let elapsed_ns = std.perf.now_ns() - t0
+    report.elapsed_ms = elapsed_ns / 1_000_000
+    report
+}
+
+priv fn scan_dir_children_as_category(
+    move meta: CategoryMeta,
+    dir: str,
+    default_selected: bool,
+    is_trash: bool,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+) -> JunkCategory needs { std.sys.Fs, MacSys } {
+    let items: Vec<JunkItem> = []
+    let entries = (try std.sys.Fs.list(dir)).ok() ?? []
+
+    for entry in entries {
+        if is_cancelled(cancel) { break }
+        if entry.name == ".DS_Store" || entry.name == "." || entry.name == ".." {
+            continue
+        }
+        // Skip our own cache or critical Apple cloud sync stores inside Caches.
+        if entry.name == "CloudKit" || entry.name == "com.apple.bird" || entry.name == "blood" {
+            continue
+        }
+        let child = join_child(dir, entry.name)
+        let m = measure_path(child, 25_000, 12u32, cancel)
+        if m.allocated_bytes >= 64_000 || is_trash {
+            items.push(JunkItem {
+                name: entry.name.clone(),
+                path: move child,
+                size_bytes: m.allocated_bytes,
+                file_count: m.file_count,
+                selected: default_selected,
+                is_trash_entry: is_trash,
+                note: if m.truncated { "Partial count (large folder)" } else { "" },
+            })
+        }
+    }
+
+    items.sort_by { a, b => b.size_bytes.cmp(a.size_bytes) }
+    if items.len() > 60 {
+        items.truncate(60)
+    }
+
+    let total: u64 = 0
+    for it in items {
+        total += it.size_bytes
+    }
+
+    JunkCategory {
+        id: meta.id,
+        title: meta.title,
+        subtitle: meta.subtitle,
+        badge: meta.badge,
+        risk: meta.risk,
+        items: move items,
+        total_bytes: total,
+    }
+}
+
+priv fn scan_explicit_targets(
+    move meta: CategoryMeta,
+    targets: Vec<(str, str)>,
+    default_selected: bool,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+) -> JunkCategory needs { std.sys.Fs, MacSys } {
+    let items: Vec<JunkItem> = []
+
+    for t in targets {
+        if is_cancelled(cancel) { break }
+        let label = t.0
+        let path = t.1
+        if lstat_path(path) is .None {
+            continue
+        }
+        let m = measure_path(path, 40_000, 14u32, cancel)
+        if m.allocated_bytes > 0 {
+            items.push(JunkItem {
+                name: label.clone(),
+                path: path.clone(),
+                size_bytes: m.allocated_bytes,
+                file_count: m.file_count,
+                selected: default_selected,
+                is_trash_entry: false,
+                note: if m.truncated { "Partial count (large cache)" } else { "" },
+            })
+        }
+    }
+
+    items.sort_by { a, b => b.size_bytes.cmp(a.size_bytes) }
+    let total: u64 = 0
+    for it in items {
+        total += it.size_bytes
+    }
+
+    JunkCategory {
+        id: meta.id,
+        title: meta.title,
+        subtitle: meta.subtitle,
+        badge: meta.badge,
+        risk: meta.risk,
+        items: move items,
+        total_bytes: total,
+    }
+}

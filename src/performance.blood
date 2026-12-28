@@ -1,0 +1,238 @@
+/// Module 5: Performance, Live System Telemetry, LaunchAgents / Login Items, and Maintenance Tasks.
+namespace blood_clean
+
+@derive(Copy, Eq)
+pub enum LaunchScope {
+    UserAgent
+    SystemAgent
+    SystemDaemon
+}
+
+pub struct LaunchItem {
+    pub label: str
+    pub path: str
+    pub scope: LaunchScope
+    pub size_bytes: u64
+    pub removable: bool
+}
+
+@derive(Copy, Eq)
+pub enum MaintenanceTaskId {
+    FlushDns
+    ResetQuickLookCache
+    ResetQuickLookGenerators
+    ClearUserFontCache
+    EmptyTrash
+}
+
+pub struct MaintenanceResult {
+    pub task_name: str
+    pub ok: bool
+    pub detail: str
+}
+
+pub struct PerformanceSnapshot {
+    pub metrics: SystemMetrics = SystemMetrics {}
+    pub disk: DiskStats = DiskStats {}
+    pub processes: Vec<ProcessRow> = []
+    pub launch_items: Vec<LaunchItem> = []
+}
+
+pub fn LaunchScope.badge(s: LaunchScope) -> str {
+    match s {
+        .UserAgent => "User Agent"
+        .SystemAgent => "System Agent"
+        .SystemDaemon => "System Daemon"
+    }
+}
+
+pub fn thermal_state_label(state: u32) -> str {
+    if state == 0u32 {
+        "Nominal"
+    } else if state == 1u32 {
+        "Fair"
+    } else if state == 2u32 {
+        "Serious"
+    } else {
+        "Critical"
+    }
+}
+
+/// Captures live CPU, RAM, Disk, and Top Process metrics via the macOS Mach/IOKit/libproc bridge.
+pub fn sample_live_performance(home: str, include_launch_items: bool) -> PerformanceSnapshot needs { std.sys.Fs, MacSys } {
+    let metrics = get_system_metrics()
+    let disk = get_disk_stats("/")
+    let processes = list_top_processes(28u32)
+    let launch_items = if include_launch_items { scan_launch_items(home) } else { [] }
+    PerformanceSnapshot {
+        metrics,
+        disk,
+        processes: move processes,
+        launch_items: move launch_items,
+    }
+}
+
+/// Lists LaunchAgents and LaunchDaemons so users can audit background login items.
+pub fn scan_launch_items(home: str) -> Vec<LaunchItem> needs { std.sys.Fs, MacSys } {
+    let out: Vec<LaunchItem> = []
+    scan_launch_dir("$home/Library/LaunchAgents", .UserAgent, true, mut out)
+    scan_launch_dir("/Library/LaunchAgents", .SystemAgent, false, mut out)
+    scan_launch_dir("/Library/LaunchDaemons", .SystemDaemon, false, mut out)
+    out
+}
+
+priv fn scan_launch_dir(
+    dir: str,
+    scope: LaunchScope,
+    removable: bool,
+    mut out: Vec<LaunchItem>,
+) needs { std.sys.Fs, MacSys } {
+    let entries = (try std.sys.Fs.list(dir)).ok() ?? []
+    for entry in entries {
+        if !entry.name.ends_with(".plist") { continue }
+        let full = join_child(dir, entry.name)
+        let sz = match lstat_path(full) {
+            .Some(st) => st.allocated
+            .None => 0
+        }
+        let clean_name = if entry.name.len() > 6 {
+            let v: view str = entry.name[0..entry.name.len() - 6]
+            v.to_owned()
+        } else {
+            entry.name.clone()
+        }
+        out.push(LaunchItem {
+            label: move clean_name,
+            path: move full,
+            scope,
+            size_bytes: sz,
+            removable,
+        })
+    }
+}
+
+/// Executes a safe, user-scoped macOS maintenance task (never invokes sudo or destructive scripts).
+pub fn run_maintenance_task(task: MaintenanceTaskId, dry_run: bool) -> MaintenanceResult needs { std.sys.Process, MacUiSys } {
+    match task {
+        .FlushDns => {
+            if dry_run {
+                return MaintenanceResult {
+                    task_name: "Flush DNS Cache",
+                    ok: true,
+                    detail: "Dry run — would execute `dscacheutil -flushcache`",
+                }
+            }
+            run_simple_cmd("Flush DNS Cache", "/usr/bin/dscacheutil", ["-flushcache"])
+        }
+        .ResetQuickLookCache => {
+            if dry_run {
+                return MaintenanceResult {
+                    task_name: "Clear QuickLook Cache",
+                    ok: true,
+                    detail: "Dry run — would execute `qlmanage -r cache`",
+                }
+            }
+            run_simple_cmd("Clear QuickLook Cache", "/usr/bin/qlmanage", ["-r", "cache"])
+        }
+        .ResetQuickLookGenerators => {
+            if dry_run {
+                return MaintenanceResult {
+                    task_name: "Reload QuickLook Generators",
+                    ok: true,
+                    detail: "Dry run — would execute `qlmanage -r`",
+                }
+            }
+            run_simple_cmd("Reload QuickLook Generators", "/usr/bin/qlmanage", ["-r"])
+        }
+        .ClearUserFontCache => {
+            if dry_run {
+                return MaintenanceResult {
+                    task_name: "Reset User Font Cache",
+                    ok: true,
+                    detail: "Dry run — would execute `atsutil databases -removeUser`",
+                }
+            }
+            run_simple_cmd("Reset User Font Cache", "/usr/bin/atsutil", ["databases", "-removeUser"])
+        }
+        .EmptyTrash => {
+            if dry_run {
+                return MaintenanceResult {
+                    task_name: "Empty User Trash",
+                    ok: true,
+                    detail: "Dry run — would permanently empty ~/.Trash",
+                }
+            }
+            let (removed, msg) = empty_trash_raw()
+            if removed < 0 {
+                MaintenanceResult {
+                    task_name: "Empty User Trash",
+                    ok: false,
+                    detail: if msg.is_empty() { "Could not read ~/.Trash" } else { msg },
+                }
+            } else if !msg.is_empty() {
+                MaintenanceResult {
+                    task_name: "Empty User Trash",
+                    ok: true,
+                    detail: msg,
+                }
+            } else {
+                MaintenanceResult {
+                    task_name: "Empty User Trash",
+                    ok: true,
+                    detail: "Emptied $removed item(s) from Trash",
+                }
+            }
+        }
+    }
+}
+
+priv fn run_simple_cmd(task_name: str, bin: str, args: Vec<str>) -> MaintenanceResult needs { std.sys.Process } {
+    let cmd = std.sys.command(bin)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    let res = try std.sys.Process.run_status(cmd)
+    match move res {
+        .Ok(out) => {
+            match out.status {
+                .Code { code } => {
+                    if code == 0u8 {
+                        MaintenanceResult {
+                            task_name: task_name.clone(),
+                            ok: true,
+                            detail: "Completed cleanly in ${out.elapsed_ms} ms",
+                        }
+                    } else {
+                        let err = out.stderr.trim()
+                        MaintenanceResult {
+                            task_name: task_name.clone(),
+                            ok: false,
+                            detail: if err.is_empty() { "Exited with status $code" } else { err },
+                        }
+                    }
+                }
+                .Signal { number } => {
+                    MaintenanceResult {
+                        task_name: task_name.clone(),
+                        ok: false,
+                        detail: "Terminated by signal $number",
+                    }
+                }
+                .Unknown => {
+                    MaintenanceResult {
+                        task_name: task_name.clone(),
+                        ok: false,
+                        detail: "Exited with unknown status",
+                    }
+                }
+            }
+        }
+        .Err(io_err) => {
+            MaintenanceResult {
+                task_name: task_name.clone(),
+                ok: false,
+                detail: "Failed to run command: ${io_err.path}",
+            }
+        }
+    }
+}

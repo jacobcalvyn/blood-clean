@@ -1,0 +1,177 @@
+/// Elm-style application state and message definitions for Blood Clean.
+namespace blood_clean
+
+@derive(Copy, Eq)
+pub enum NavTab {
+    SmartCare
+    Cleanup
+    SpaceLens
+    MyClutter
+    Applications
+    Performance
+}
+
+@derive(Copy, Eq)
+pub enum ClutterSubTab {
+    Duplicates
+    LargeFiles
+    Installers
+}
+
+@derive(Copy, Eq)
+pub enum AppsFilter {
+    All
+    Universal
+    AppleSilicon
+    Intel
+    WithLeftovers
+}
+
+@derive(Copy, Eq)
+pub enum ConfirmAction {
+    None
+    CleanSmartCare
+    CleanSelectedJunk
+    CleanSelectedClutter
+    UninstallSelectedApp
+    TrashSpaceEntry { idx: u64 }
+    TrashLaunchItem { idx: u64 }
+    EmptyUserTrash
+}
+
+@derive(Copy, Eq)
+pub enum Msg {
+    SelectTab { tab: NavTab }
+    ToggleDryRun
+    ToggleTheme
+    OpenFullDiskAccess
+    RefreshPermissions
+    TickTelemetry
+    PollScan
+
+    // Scanning triggers
+    StartSmartCare
+    StartJunkScan
+    StartSpaceLens { preset: u64 }
+    SpaceDrillInto { idx: u64 }
+    SpaceGoUp
+    StartClutterScan
+    StartAppsScan
+    CancelScan
+
+    // Cleanup selection
+    SelectJunkCategory { idx: u64 }
+    ToggleJunkCategoryAll { idx: u64 }
+    ToggleJunkItem { cat_idx: u64, item_idx: u64 }
+    SelectAllSafeJunk
+    DeselectAllJunk
+
+    // Space Lens interactions
+    SelectSpaceEntry { idx: u64 }
+    RevealSpaceEntry { idx: u64 }
+
+    // My Clutter interactions
+    SelectClutterTab { tab: ClutterSubTab }
+    ToggleLargeFile { idx: u64 }
+    ToggleInstaller { idx: u64 }
+    ToggleDuplicateCopy { group_idx: u64, copy_idx: u64 }
+    RevealLargeFile { idx: u64 }
+    RevealInstaller { idx: u64 }
+    RevealDuplicateCopy { group_idx: u64, copy_idx: u64 }
+
+    // Applications interactions
+    SelectAppFilter { filter: AppsFilter }
+    SelectApp { idx: u64 }
+    ToggleAppLeftover { app_idx: u64, leftover_idx: u64 }
+    RevealSelectedApp
+    RevealAppLeftover { app_idx: u64, leftover_idx: u64 }
+
+    // Performance & Maintenance
+    RefreshPerformance
+    RunMaintenance { task: MaintenanceTaskId }
+    RevealLaunchItem { idx: u64 }
+
+    // Safe Cleanup Confirmation & Reveal
+    RevealJunkItem { cat_idx: u64, item_idx: u64 }
+    RequestConfirm { action: ConfirmAction }
+    CancelConfirm
+    ExecuteConfirm
+    DismissBanner
+}
+
+pub struct AppState {
+    pub home: str
+    pub macos_info: str
+    pub full_disk_access: bool = false
+    pub dry_run: bool = true
+    pub dark_mode: bool = false
+
+    pub tab: NavTab = .SmartCare
+    pub clutter_tab: ClutterSubTab = .Duplicates
+    pub apps_filter: AppsFilter = .All
+
+    // Live scanning status
+    pub is_scanning: bool = false
+    pub scan_label: str = "Ready to inspect your Mac"
+    pub scan_progress: f32 = 0.0f32
+    pub pending_job: Option<ScanJob> = .None
+    pub cancel_requested: bool = false
+
+    // Smart Care completion flag
+    pub has_smart_care: bool = false
+    pub total_freed_session: u64 = 0
+    pub cleaned_count_session: u64 = 0
+
+    // Module data
+    pub junk: JunkScanReport = JunkScanReport {}
+    pub has_junk_scan: bool = false
+    pub selected_junk_cat: u64 = 0
+
+    pub space: SpaceLensSnapshot = SpaceLensSnapshot { root_path: "" }
+    pub has_space_scan: bool = false
+    pub selected_space_idx: Option<u64> = .None
+
+    pub clutter: ClutterReport = ClutterReport {}
+    pub has_clutter_scan: bool = false
+
+    pub apps: AppsReport = AppsReport {}
+    pub has_apps_scan: bool = false
+    pub selected_app_idx: u64 = 0
+
+    pub perf: PerformanceSnapshot = PerformanceSnapshot {}
+    pub last_maintenance: Option<MaintenanceResult> = .None
+
+    // Safety dialog, banner & audit log
+    pub confirm: ConfirmAction = .None
+    pub banner_text: str = ""
+    pub banner_is_error: bool = false
+    pub audit_log: Vec<CleanRecord> = []
+}
+
+pub fn NavTab.title(t: NavTab) -> str {
+    match t {
+        .SmartCare => "Smart Care"
+        .Cleanup => "Cleanup"
+        .SpaceLens => "Space Lens"
+        .MyClutter => "My Clutter"
+        .Applications => "Applications"
+        .Performance => "Performance"
+    }
+}
+
+pub fn AppState.smart_care_reclaimable(s: AppState) -> u64 {
+    s.junk.selected_bytes + s.clutter.total_duplicate_wasted + s.clutter.total_installer_bytes
+}
+
+pub fn AppState.push_audit(mut s: AppState, move rec: CleanRecord) {
+    if rec.ok && !rec.dry_run {
+        s.total_freed_session += rec.bytes_freed
+        s.cleaned_count_session += 1
+    }
+    s.audit_log.push(move rec)
+    if s.audit_log.len() > 24 {
+        s.audit_log.reverse()
+        s.audit_log.truncate(24)
+        s.audit_log.reverse()
+    }
+}

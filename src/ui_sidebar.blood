@@ -1,0 +1,152 @@
+/// Native macOS Aqua Source List sidebar with Light/Dark switcher, Dry Run toggle & HD meter.
+namespace blood_clean
+
+pub fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let sidebar_st = v.style(ui.Style {
+        bg: .Some(p.sidebar),
+        pad: ui.Insets { left: 10.0f32, top: 44.0f32, right: 10.0f32, bottom: 14.0f32 },
+    })
+
+    v.row("sidebar_wrap", ui.Box { w: .Fixed { pt: 226.0f32 }, h: .Fill, gap: 0.0f32 }) { mut v =>
+        v.col("sidebar", ui.Box { w: .Fill, h: .Fill, gap: 11.0f32, style: sidebar_st }) { mut v =>
+            // Brand Lockup + Live Light/Dark Theme Switch Button
+            v.row("brand", ui.Box { w: .Fill, gap: 8.0f32, align: .Center, pad: ui.Insets.xy(8.0f32, 2.0f32) }) { mut v =>
+                draw_brand_mark(mut v, "brand_ic", p)
+                let t_st = st_title(mut v, p, 14.5f32)
+                v.text_box("brand_t", "Blood Clean", .Fill, .Hug, t_st)
+
+                // Crisp SF Symbol Appearance Switcher (Sun / Moon)
+                let th_btn = v.style(ui.Style {
+                    bg: .Some(if p.dark { p.surface_alt } else { p.panel }),
+                    hover_bg: .Some(p.hover),
+                    border: .Some(p.hairline),
+                    border_w: 1.0f32,
+                    radius: 6.0f32,
+                    corners: .Rounded,
+                })
+                v.stack("th_sw", ui.Box { w: .Fixed { pt: 26.0f32 }, h: .Fixed { pt: 24.0f32 }, style: th_btn }) { mut v =>
+                    v.on_click(Msg.ToggleTheme)
+                    v.col("ic_c", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        let sym = if p.dark { "sun.max.fill" } else { "moon.fill" }
+                        draw_sf_symbol(mut v, "sym", sym, 14.0f32, 11.5f32, p.ink_secondary)
+                    }
+                }
+            }
+
+            // Primary Source List Navigation
+            v.col("nav_group", ui.Box { w: .Fill, gap: 2.0f32, pad: ui.Insets { top: 4.0f32 } }) { mut v =>
+                let hdr_st = v.style(ui.Style {
+                    color: .Some(p.ink_muted),
+                    font: ui.Font { size_pt: 10.0f32, face: ui.FACE_SEMIBOLD, explicit_face: true, letter_spacing: 0.7f32 },
+                    pad: ui.Insets { left: 8.0f32, top: 2.0f32, right: 8.0f32, bottom: 4.0f32 },
+                })
+                v.text("nav_hdr", "MODULES", hdr_st)
+
+                draw_nav_row(s, p, mut v, .SmartCare, "⌘1", if s.has_smart_care { format_bytes(s.smart_care_reclaimable()) } else { "" })
+                draw_nav_row(s, p, mut v, .Cleanup, "⌘2", if s.has_junk_scan { format_bytes(s.junk.total_bytes) } else { "" })
+                draw_nav_row(s, p, mut v, .SpaceLens, "⌘3", if s.has_space_scan { format_bytes(s.space.total_bytes) } else { "" })
+                draw_nav_row(s, p, mut v, .MyClutter, "⌘4", if s.has_clutter_scan { format_bytes(s.clutter.total_duplicate_wasted + s.clutter.total_installer_bytes) } else { "" })
+                draw_nav_row(s, p, mut v, .Applications, "⌘5", if s.has_apps_scan { "${s.apps.apps.len()}" } else { "" })
+                draw_nav_row(s, p, mut v, .Performance, "⌘6", format_pct(s.perf.metrics.cpu_user_pct + s.perf.metrics.cpu_sys_pct))
+            }
+
+            v.spacer("nav_push", .Fill, .Fill)
+
+            draw_h_rule(mut v, "sb_rule_1", p)
+
+            // Safety Dry Run Toggle
+            v.col("safety_dock", ui.Box { w: .Fill, gap: 5.0f32, pad: ui.Insets.xy(6.0f32, 2.0f32) }) { mut v =>
+                draw_toggle_row(
+                    mut v,
+                    "dry_sw",
+                    p,
+                    if s.dry_run { "Dry Run Mode" } else { "Live Safe Trash" },
+                    s.dry_run,
+                    Msg.ToggleDryRun,
+                )
+                let note_st = v.style(ui.Style {
+                    color: .Some(if s.dry_run { p.warn } else { p.ok }),
+                    font: ui.Font { size_pt: 10.5f32, face: ui.FACE_REGULAR, explicit_face: true },
+                })
+                v.text(
+                    "dry_sub",
+                    if s.dry_run {
+                        "Preview only — disk untouched"
+                    } else {
+                        "Moves cleaned items to Trash"
+                    },
+                    note_st,
+                )
+            }
+
+            draw_h_rule(mut v, "sb_rule_2", p)
+
+            // Macintosh HD Compact Storage Gauge
+            v.col("disk_dock", ui.Box { w: .Fill, gap: 6.0f32, pad: ui.Insets.xy(6.0f32, 2.0f32) }) { mut v =>
+                v.row("disk_top", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    let l_st = st_heading(mut v, p, 11.5f32)
+                    let f_st = st_mono(mut v, 11.0f32, p.ink_secondary)
+                    v.text_box("dl", "Macintosh HD", .Hug, .Hug, l_st)
+                    v.text_box("df", "${format_bytes(s.perf.disk.free_bytes)} free", .Hug, .Hug, f_st)
+                }
+                let ratio = safe_ratio(s.perf.disk.used_bytes, s.perf.disk.total_bytes)
+                let bar_col = if ratio > 0.90f32 { p.danger } else if ratio > 0.78f32 { p.warn } else { p.accent }
+                draw_slim_bar(mut v, "disk_bar", p, ratio, 188.0f32, bar_col)
+
+                if s.full_disk_access {
+                    v.row("fda_ok", ui.Box { w: .Fill, gap: 6.0f32, align: .Center, pad: ui.Insets { top: 2.0f32 } }) { mut v =>
+                        draw_sf_symbol(mut v, "ic", "checkmark.shield.fill", 13.0f32, 11.5f32, p.ok)
+                        let t = st_muted(mut v, p, 10.5f32)
+                        v.text_box("t", "Full Disk Access active", .Fill, .Hug, t)
+                    }
+                } else {
+                    v.row("fda_req_row", ui.Box { w: .Fill, gap: 6.0f32, align: .Center, pad: ui.Insets { top: 2.0f32 } }) { mut v =>
+                        v.on_click(Msg.OpenFullDiskAccess)
+                        draw_sf_symbol(mut v, "ic", "exclamationmark.triangle.fill", 13.0f32, 11.5f32, p.warn)
+                        let t_st = v.style(ui.Style {
+                            color: .Some(p.warn),
+                            font: ui.Font { size_pt: 11.0f32, face: ui.FACE_MEDIUM, explicit_face: true },
+                        })
+                        v.text_box("t", "Grant Full Disk Access", .Fill, .Hug, t_st)
+                    }
+                }
+            }
+        }
+
+        draw_v_rule(mut v, "sb_v_div", p)
+    }
+}
+
+priv fn draw_nav_row(s: AppState, p: Palette, mut v: ui.View<Msg>, tab: NavTab, shortcut: str, metric: str) {
+    let active = s.tab == tab
+    let row_st = v.style(ui.Style {
+        bg: .Some(if active { p.selected } else { ui.Color.clear() }),
+        hover_bg: .Some(if active { p.selected } else { p.hover }),
+        pressed_bg: .Some(p.selected),
+        radius: 6.0f32,
+        corners: .Rounded,
+        pad: ui.Insets.xy(8.0f32, 6.0f32),
+    })
+
+    let key = "nav_${tab.title()}"
+    v.row(key, ui.Box { w: .Fill, gap: 9.0f32, align: .Center, style: row_st }) { mut v =>
+        v.on_click(Msg.SelectTab { tab })
+
+        let ic_col = if active { p.accent } else { p.ink_secondary }
+        draw_nav_icon(mut v, "ic", tab, ic_col)
+
+        let lbl_st = v.style(ui.Style {
+            color: .Some(if active { if p.dark { p.ink_primary } else { p.accent } } else { p.ink_primary }),
+            font: ui.Font { size_pt: 12.5f32, face: if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, explicit_face: true },
+        })
+        v.text_box("lbl", tab.title(), .Fill, .Hug, lbl_st)
+
+        if !metric.is_empty() {
+            let m_st = st_mono(mut v, 10.5f32, if active { p.accent } else { p.ink_muted })
+            v.text_box("m", metric, .Hug, .Hug, m_st)
+        } else {
+            let sc_st = st_mono(mut v, 10.0f32, p.ink_muted)
+            v.text_box("sc", shortcut, .Hug, .Hug, sc_st)
+        }
+    }
+}
