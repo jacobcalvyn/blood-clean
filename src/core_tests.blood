@@ -23,6 +23,8 @@ test "format_helpers handle paths and durations" {
     assert format_uptime(90_060) == "1d 1h"
     assert format_age_days(1_000_000, 1_000_000 + 86_400 * 45) == "1 month ago"
     assert format_count(1234567) == "1,234,567"
+    assert format_plural(1, "item", "items") == "1 item"
+    assert format_plural(12, "file", "files") == "12 files"
 }
 
 test "safety guardrails block system, home roots, traversal, and sensitive data" {

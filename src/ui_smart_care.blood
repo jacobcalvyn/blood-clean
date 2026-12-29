@@ -237,9 +237,9 @@ pub fn draw_smart_care(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                             tab: .Cleanup,
                             title: "System Junk",
                             detail: if s.has_junk_scan {
-                                "${s.junk.item_count} cache, log, Xcode & package targets found"
+                                "${s.junk.item_count} cache, log, Xcode, and package targets found"
                             } else {
-                                "User caches, diagnostic logs, Xcode DerivedData, Homebrew/npm/Cargo & Trash"
+                                "User caches, diagnostic logs, Xcode DerivedData, Homebrew/npm/Cargo, and Trash"
                             },
                             metric: if s.has_junk_scan { format_bytes(s.junk.total_bytes) } else { "Ready" },
                             highlight: s.has_junk_scan && s.junk.total_bytes > 0,
@@ -257,7 +257,7 @@ pub fn draw_smart_care(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                             detail: if s.has_clutter_scan {
                                 "${s.clutter.duplicate_groups.len()} duplicate groups · ${s.clutter.large_files.len()} large files · ${s.clutter.installers.len()} installers"
                             } else {
-                                "Exact duplicate files, large files >= 50 MB & forgotten Downloads installers"
+                                "Exact duplicate files, large files >= 50 MB, and forgotten Downloads installers"
                             },
                             metric: if s.has_clutter_scan {
                                 format_bytes(s.clutter.total_duplicate_wasted + s.clutter.total_installer_bytes)
@@ -279,7 +279,7 @@ pub fn draw_smart_care(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                             detail: if s.has_apps_scan {
                                 "${s.apps.universal_count} Universal (${format_bytes(s.apps.total_universal_x86_bytes)} Intel) · ${format_bytes(s.apps.total_leftovers_bytes)} leftovers"
                             } else {
-                                "Complete app uninstaller with ~/Library leftovers & Apple Silicon check"
+                                "Uninstall apps with ~/Library leftovers and Apple Silicon check"
                             },
                             metric: if s.has_apps_scan { "${s.apps.apps.len()} apps" } else { "Ready" },
                             highlight: false,
@@ -299,7 +299,7 @@ pub fn draw_smart_care(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                             key: "mr_perf",
                             tab: .Performance,
                             title: "Performance",
-                            detail: "CPU ${format_pct(s.perf.metrics.cpu_user_pct + s.perf.metrics.cpu_sys_pct)} · Uptime ${format_uptime(s.perf.metrics.uptime_secs)} · ${s.perf.launch_items.len()} startup items",
+                            detail: "CPU ${format_pct(s.perf.metrics.cpu_user_pct + s.perf.metrics.cpu_sys_pct)} · Uptime ${format_uptime(s.perf.metrics.uptime_secs)} · ${s.perf.launch_items.len()} background items",
                             metric: "${format_pct(mem_pct2)} RAM",
                             highlight: mem_pct2 > 82.0,
                         },
@@ -343,11 +343,11 @@ pub fn draw_smart_care(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         draw_h_rule(mut v, "qh_r", p)
 
                         if s.audit_log.is_empty() {
-                            draw_sc_quick_task(s, p, mut v, "qm1", "Flush DNS Cache", "dscacheutil -flushcache", .FlushDns)
+                            draw_sc_quick_task(s, p, mut v, "qm1", "Flush DNS Cache", "Reset cached domain lookups", .FlushDns)
                             draw_h_rule_subtle(mut v, "qmr1", p)
-                            draw_sc_quick_task(s, p, mut v, "qm2", "Clear QuickLook Cache", "qlmanage -r cache", .ResetQuickLookCache)
+                            draw_sc_quick_task(s, p, mut v, "qm2", "Clear QuickLook Cache", "Rebuild Finder preview thumbnails", .ResetQuickLookCache)
                             draw_h_rule_subtle(mut v, "qmr2", p)
-                            draw_sc_quick_task(s, p, mut v, "qm3", "Reload QuickLook Generators", "qlmanage -r", .ResetQuickLookGenerators)
+                            draw_sc_quick_task(s, p, mut v, "qm3", "Reload QuickLook Generators", "Refresh Finder preview extensions", .ResetQuickLookGenerators)
                         } else {
                             let show_n = if s.audit_log.len() < 4 { s.audit_log.len() } else { 4 }
                             for i in 0..show_n {
@@ -403,13 +403,13 @@ priv fn draw_audit_module_row(mut v: ui.View<Msg>, p: Palette, row: ModuleAuditR
     }
 }
 
-priv fn draw_sc_quick_task(s: AppState, p: Palette, mut v: ui.View<Msg>, key: str, title: str, cmd: str, task: MaintenanceTaskId) {
+priv fn draw_sc_quick_task(s: AppState, p: Palette, mut v: ui.View<Msg>, key: str, title: str, detail: str, task: MaintenanceTaskId) {
     v.row(key, ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_4, SP_2) }) { mut v =>
         v.col("t", ui.Box { w: .Fill, gap: 2.0f32 }) { mut v =>
             let h = st_heading(mut v, p, FS_SM)
-            let c = st_mono(mut v, FS_XS, p.ink_muted)
+            let c = st_muted(mut v, p, FS_XS)
             v.text("h", title, h)
-            v.text("c", cmd, c)
+            v.text("c", detail, c)
         }
         draw_button(mut v, "run", p, if s.dry_run { "Preview" } else { "Run" }, .Secondary, .Neutral, Msg.RunMaintenance { task })
     }

@@ -16,7 +16,7 @@ pub fn draw_applications(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     let line = if s.has_apps_scan {
                         "${s.apps.apps.len()} installed (${format_bytes(s.apps.total_apps_bytes)}) · ${s.apps.universal_count} Universal (${format_bytes(s.apps.total_universal_x86_bytes)} Intel) · ${format_bytes(s.apps.total_leftovers_bytes)} leftovers"
                     } else {
-                        "Complete app uninstaller, ~/Library leftovers & Apple Silicon compatibility"
+                        "Uninstall apps with their ~/Library files and check architecture"
                     }
                     v.text_box("sub", line, .Hug, .Hug, sub)
                 }
@@ -90,8 +90,8 @@ pub fn draw_applications(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 .ZeroFilter,
                 EmptyCopy {
                     symbol: "line.3.horizontal.decrease.circle",
-                    title: "No $filter_name applications found",
-                    detail: "None of your ${s.apps.apps.len()} scanned apps match the active \"$filter_name\" filter.",
+                    title: app_zero_filter_title(s.apps_filter),
+                    detail: "None of your ${s.apps.apps.len()} scanned apps match the \"$filter_name\" filter.",
                 },
                 "Reset Filter",
                 .Secondary,
@@ -287,7 +287,17 @@ priv fn app_filter_label(filter: AppsFilter) -> str {
         .Universal => "Universal"
         .AppleSilicon => "Apple Silicon"
         .Intel => "Intel"
-        .WithLeftovers => "With Leftovers"
+        .WithLeftovers => "Has Leftovers"
+    }
+}
+
+priv fn app_zero_filter_title(filter: AppsFilter) -> str {
+    match filter {
+        .All => "No applications found"
+        .Universal => "No Universal applications found"
+        .AppleSilicon => "No Apple Silicon applications found"
+        .Intel => "No Intel applications found"
+        .WithLeftovers => "No applications with leftovers found"
     }
 }
 

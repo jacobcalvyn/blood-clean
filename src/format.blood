@@ -175,6 +175,15 @@ pub fn format_count(n: u64) -> str {
     out
 }
 
+/// Formats a count with the matching singular or plural noun.
+pub fn format_plural(count: u64, singular: str, plural: str) -> str {
+    if count == 1 {
+        "1 $singular"
+    } else {
+        "${format_count(count)} $plural"
+    }
+}
+
 /// Computes a clamped 0.0..=1.0 ratio safely without division by zero.
 pub fn safe_ratio(part: u64, total: u64) -> f32 {
     if total == 0 { return 0.0f32 }

@@ -110,11 +110,11 @@ priv fn draw_confirm_dialog(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             v.text("d", confirm_description(s), desc)
 
             let badge_lbl = if s.dry_run {
-                "Dry Run is active — no files will be modified on disk."
+                "Dry Run is active. No files will change on disk."
             } else if s.confirm is .EmptyUserTrash {
-                "Permanent action — items in ~/.Trash cannot be restored after emptying."
+                "This action is permanent. Emptied Trash items cannot be restored."
             } else {
-                "Safe Trash mode — items move to Finder Trash and can be restored anytime."
+                "Items move to Finder Trash and can be restored later."
             }
             let tone: ui.kit.FeedbackTone = if s.dry_run {
                 .Info
@@ -123,7 +123,7 @@ priv fn draw_confirm_dialog(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             } else {
                 .Ok
             }
-            ui.kit.callout(mut v, "dlg_note", tone, "Safety Guardrail", badge_lbl, ui_th)
+            ui.kit.callout(mut v, "dlg_note", tone, "Safety check", badge_lbl, ui_th)
 
             v.row("dlg_btns", ui.Box { w: .Fill, gap: SP_2, justify: .End }) { mut v =>
                 let keep_lbl = confirm_keep_label(s)
@@ -157,26 +157,50 @@ priv fn confirm_keep_label(s: AppState) -> str {
 priv fn confirm_title(s: AppState) -> str {
     match s.confirm {
         .None => ""
-        .CleanSmartCare => if s.dry_run { "Preview Smart Care Cleanup" } else { "Clean Smart Care Items?" }
-        .CleanSelectedJunk => if s.dry_run { "Preview Junk Cleanup" } else { "Move Selected Junk to Trash?" }
-        .CleanSelectedClutter => if s.dry_run { "Preview Clutter Cleanup" } else { "Move Selected Clutter to Trash?" }
-        .UninstallSelectedApp => if s.dry_run { "Preview App Uninstall" } else { "Uninstall Application to Trash?" }
-        .TrashSpaceEntry { .. } => if s.dry_run { "Preview Item Removal" } else { "Move Folder/File to Trash?" }
-        .TrashLaunchItem { .. } => if s.dry_run { "Preview LaunchAgent Removal" } else { "Move LaunchAgent to Trash?" }
-        .EmptyUserTrash => if s.dry_run { "Preview Empty Trash" } else { "Permanently Empty Trash?" }
+        .CleanSmartCare => if s.dry_run { "Preview Smart Care cleanup" } else { "Clean selected Smart Care items?" }
+        .CleanSelectedJunk => if s.dry_run { "Preview junk cleanup" } else { "Move selected junk to Trash?" }
+        .CleanSelectedClutter => if s.dry_run { "Preview clutter cleanup" } else { "Move selected clutter to Trash?" }
+        .UninstallSelectedApp => {
+            if s.dry_run {
+                "Preview app uninstall"
+            } else if s.selected_app_idx < s.apps.apps.len() {
+                "Move \"${s.apps.apps[s.selected_app_idx].name}\" to Trash?"
+            } else {
+                "Move application to Trash?"
+            }
+        }
+        .TrashSpaceEntry { idx } => {
+            if s.dry_run {
+                "Preview item removal"
+            } else if idx < s.space.entries.len() {
+                "Move \"${s.space.entries[idx].name}\" to Trash?"
+            } else {
+                "Move item to Trash?"
+            }
+        }
+        .TrashLaunchItem { idx } => {
+            if s.dry_run {
+                "Preview background item removal"
+            } else if idx < s.perf.launch_items.len() {
+                "Move \"${s.perf.launch_items[idx].label}\" to Trash?"
+            } else {
+                "Move background item to Trash?"
+            }
+        }
+        .EmptyUserTrash => if s.dry_run { "Preview empty Trash" } else { "Permanently empty Trash?" }
     }
 }
 
 priv fn confirm_description(s: AppState) -> str {
     match s.confirm {
         .None => ""
-        .CleanSmartCare => "Blood Clean will process selected System Junk (${format_bytes(s.junk.selected_bytes)}), duplicate files, and selected Downloads installers."
+        .CleanSmartCare => "Processes selected System Junk (${format_bytes(s.junk.selected_bytes)}), duplicate copies, and selected Downloads installers."
         .CleanSelectedJunk => "Selected System Junk totals ${format_bytes(s.junk.selected_bytes)}. Protected macOS system folders and credentials are always skipped."
-        .CleanSelectedClutter => "Selected clutter items total ${format_bytes(s.clutter.selected_bytes())}. Original copies marked 'Keep Original' remain untouched."
+        .CleanSelectedClutter => "Selected clutter totals ${format_bytes(s.clutter.selected_bytes())}. Files marked Original remain untouched."
         .UninstallSelectedApp => {
             if s.selected_app_idx < s.apps.apps.len() {
                 let app = s.apps.apps[s.selected_app_idx]
-                "Target: ${app.name} (${format_bytes(app.bundle_bytes)}) plus selected ~/Library leftovers."
+                "Target: ${app.name} (${format_bytes(app.bundle_bytes)}) and selected ~/Library leftovers."
             } else {
                 "No application selected."
             }
@@ -192,9 +216,9 @@ priv fn confirm_description(s: AppState) -> str {
         .TrashLaunchItem { idx } => {
             if idx < s.perf.launch_items.len() {
                 let it = s.perf.launch_items[idx]
-                "Target user LaunchAgent: ${shorten_home(it.path, s.home)}."
+                "Background item: ${shorten_home(it.path, s.home)}."
             } else {
-                "No LaunchAgent selected."
+                "No background item selected."
             }
         }
         .EmptyUserTrash => "This removes all unlocked files inside ~/.Trash."
@@ -256,9 +280,9 @@ priv fn execute_confirmed_action(mut s: AppState) needs { std.sys.Process, MacSy
             s.perf.disk = get_disk_stats("/")
             s.banner_is_error = fail_cnt > 0 && ok_cnt == 0
             s.banner_text = if s.dry_run {
-                "Dry Run complete: would move $ok_cnt item(s) to Trash (${format_bytes(freed)})."
+                "Preview: would move ${format_plural(ok_cnt, "item", "items")} to Trash (${format_bytes(freed)})."
             } else {
-                "Smart Care cleaned $ok_cnt item(s) to Trash (${format_bytes(freed)})${if fail_cnt > 0 { " · $fail_cnt skipped" } else { "" }}."
+                "Moved ${format_plural(ok_cnt, "item", "items")} to Finder Trash (${format_bytes(freed)})${if fail_cnt > 0 { " · $fail_cnt skipped" } else { "" }}."
             }
         }
         .CleanSelectedJunk => {
@@ -266,9 +290,9 @@ priv fn execute_confirmed_action(mut s: AppState) needs { std.sys.Process, MacSy
             s.perf.disk = get_disk_stats("/")
             s.banner_is_error = fail_cnt > 0 && ok_cnt == 0
             s.banner_text = if s.dry_run {
-                "Dry Run preview: would move $ok_cnt junk item(s) (${format_bytes(freed)}) to Trash."
+                "Preview: would move ${format_plural(ok_cnt, "junk item", "junk items")} (${format_bytes(freed)}) to Trash."
             } else {
-                "Moved $ok_cnt junk item(s) (${format_bytes(freed)}) to Finder Trash${if fail_cnt > 0 { " · $fail_cnt skipped" } else { "" }}."
+                "Moved ${format_plural(ok_cnt, "junk item", "junk items")} (${format_bytes(freed)}) to Finder Trash${if fail_cnt > 0 { " · $fail_cnt skipped" } else { "" }}."
             }
         }
         .CleanSelectedClutter => {
@@ -276,9 +300,9 @@ priv fn execute_confirmed_action(mut s: AppState) needs { std.sys.Process, MacSy
             s.perf.disk = get_disk_stats("/")
             s.banner_is_error = fail_cnt > 0 && ok_cnt == 0
             s.banner_text = if s.dry_run {
-                "Dry Run preview: would move $ok_cnt clutter file(s) (${format_bytes(freed)}) to Trash."
+                "Preview: would move ${format_plural(ok_cnt, "clutter file", "clutter files")} (${format_bytes(freed)}) to Trash."
             } else {
-                "Moved $ok_cnt clutter file(s) (${format_bytes(freed)}) to Finder Trash${if fail_cnt > 0 { " · $fail_cnt skipped" } else { "" }}."
+                "Moved ${format_plural(ok_cnt, "clutter file", "clutter files")} (${format_bytes(freed)}) to Finder Trash${if fail_cnt > 0 { " · $fail_cnt skipped" } else { "" }}."
             }
         }
         .UninstallSelectedApp => {
@@ -327,9 +351,9 @@ priv fn execute_confirmed_action(mut s: AppState) needs { std.sys.Process, MacSy
             s.perf.disk = get_disk_stats("/")
             s.banner_is_error = fail_cnt > 0 && ok_cnt == 0
             s.banner_text = if dry {
-                "Dry Run preview: would uninstall $app_name + leftovers (${format_bytes(freed)})."
+                "Preview: would move $app_name and selected leftovers (${format_bytes(freed)}) to Trash."
             } else {
-                "Uninstalled $app_name ($ok_cnt item(s), ${format_bytes(freed)}) to Trash."
+                "Moved $app_name (${format_plural(ok_cnt, "item", "items")}, ${format_bytes(freed)}) to Finder Trash."
             }
         }
         .TrashSpaceEntry { idx } => {
@@ -350,12 +374,12 @@ priv fn execute_confirmed_action(mut s: AppState) needs { std.sys.Process, MacSy
             s.banner_is_error = !ok
             s.banner_text = if ok {
                 if s.dry_run {
-                    "Dry Run preview: would move $name (${format_bytes(size)}) to Trash."
+                    "Preview: would move $name (${format_bytes(size)}) to Trash."
                 } else {
                     "Moved $name (${format_bytes(size)}) to Finder Trash."
                 }
             } else {
-                "Safety blocked / failed for $name: $msg"
+                "Could not move $name to Trash: $msg."
             }
         }
         .TrashLaunchItem { idx } => {
@@ -373,12 +397,12 @@ priv fn execute_confirmed_action(mut s: AppState) needs { std.sys.Process, MacSy
             s.banner_is_error = !ok
             s.banner_text = if ok {
                 if s.dry_run {
-                    "Dry Run preview: would move LaunchAgent $label to Trash."
+                    "Preview: would move background item $label to Trash."
                 } else {
-                    "Moved LaunchAgent $label to Finder Trash."
+                    "Moved background item $label to Finder Trash."
                 }
             } else {
-                "Could not remove LaunchAgent $label: $msg"
+                "Could not move background item $label to Trash: $msg."
             }
         }
         .EmptyUserTrash => {
@@ -683,9 +707,9 @@ pub fn main() -> u8 {
                             s.dry_run = !s.dry_run
                             s.banner_is_error = false
                             s.banner_text = if s.dry_run {
-                                "Dry Run enabled — clean actions will simulate without modifying disk."
+                                "Dry Run enabled. Clean actions simulate without changing files."
                             } else {
-                                "Live Safe Trash enabled — confirmed items will move to Finder Trash."
+                                "Safe Trash enabled. Confirmed items move to Finder Trash."
                             }
                         }
                         .ToggleTheme => {
@@ -714,7 +738,7 @@ pub fn main() -> u8 {
                             queue_scan(mut s, .SmartCare, "Starting Smart Care scan…")
                         }
                         .StartJunkScan => {
-                            queue_scan(mut s, .SystemJunk, "Scanning macOS caches, logs & dev stores…")
+                            queue_scan(mut s, .SystemJunk, "Scanning caches, logs, and developer files…")
                         }
                         .StartSpaceLens { preset } => {
                             let target = resolve_space_preset(s.home, preset)
@@ -731,10 +755,10 @@ pub fn main() -> u8 {
                             queue_scan(mut s, .SpaceLens { dir: parent.clone() }, "Mapping ${shorten_home(parent, s.home)}…")
                         }
                         .StartClutterScan => {
-                            queue_scan(mut s, .MyClutter, "Scanning large files, installers & duplicates…")
+                            queue_scan(mut s, .MyClutter, "Scanning duplicates, large files, and installers…")
                         }
                         .StartAppsScan => {
-                            queue_scan(mut s, .Applications, "Inspecting installed apps & ~/Library leftovers…")
+                            queue_scan(mut s, .Applications, "Scanning installed apps and ~/Library leftovers…")
                         }
                         .CancelScan => {
                             s.cancel_requested = true

@@ -57,9 +57,9 @@ pub fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 v.text(
                     "dry_sub",
                     if s.dry_run {
-                        "Preview only — disk untouched"
+                        "Preview only. Disk untouched."
                     } else {
-                        "Moves cleaned items to Trash"
+                        "Moves cleaned items to Trash."
                     },
                     note_st,
                 )

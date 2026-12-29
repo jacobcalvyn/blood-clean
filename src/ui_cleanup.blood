@@ -13,7 +13,7 @@ pub fn draw_cleanup(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 let h = st_title(mut v, p, FS_LG)
                 let sub = st_muted(mut v, p, FS_SM)
                 v.text_box("h", "System Junk & Caches", .Hug, .Hug, h)
-                v.text_box("sub", "User caches, diagnostic logs, Xcode DerivedData, package caches & Trash", .Hug, .Hug, sub)
+                v.text_box("sub", "User caches, diagnostic logs, Xcode DerivedData, package caches, and Trash", .Hug, .Hug, sub)
             }
             v.row("acts", ui.Box { w: .Hug, gap: SP_2, align: .Center }) { mut v =>
                 if s.is_scanning {

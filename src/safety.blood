@@ -150,7 +150,7 @@ pub fn safe_trash_item(
             bytes_freed: estimated_bytes,
             dry_run: true,
             ok: true,
-            message: "Dry run — would move to Trash",
+            message: "Preview: would move to Trash",
         }
     }
 

@@ -13,7 +13,7 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 let h = st_title(mut v, p, FS_LG)
                 let sub = st_muted(mut v, p, FS_SM)
                 v.text_box("h", "Performance & Maintenance", .Hug, .Hug, h)
-                v.text_box("sub", "Live memory, CPU, storage, startup items & safe macOS maintenance tools", .Hug, .Hug, sub)
+                v.text_box("sub", "Live memory, CPU, storage, background items, and maintenance tools", .Hug, .Hug, sub)
             }
             draw_button(mut v, "ref", p, "Refresh  ⌘R", .Secondary, .Neutral, Msg.RefreshPerformance)
         }
@@ -132,7 +132,7 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         v.text_box("c1", "Top memory processes", .Fill, .Hug, ch)
                         v.text_box("c2", "PID", .Fixed { pt: 56.0f32 }, .Hug, chr)
                         v.text_box("c3", "Threads", .Fixed { pt: 60.0f32 }, .Hug, chr)
-                        v.text_box("c4", "RSS", .Fixed { pt: 76.0f32 }, .Hug, chr)
+                        v.text_box("c4", "Memory", .Fixed { pt: 76.0f32 }, .Hug, chr)
                     }
                     draw_h_rule_subtle(mut v, "ph_r", p)
 
@@ -173,7 +173,7 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                             EmptyCopy {
                                 symbol: "checkmark.circle.fill",
                                 title: "No third-party background items",
-                                detail: "No user LaunchAgents or system LaunchDaemons were detected.",
+                                detail: "No user or system background items were found.",
                             },
                         )
                     } else {
@@ -209,13 +209,13 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     }
                     draw_h_rule_subtle(mut v, "mh_r", p)
 
-                    draw_maint_row(s, p, mut v, "mt_dns", "Flush DNS Cache", "dscacheutil -flushcache", .FlushDns)
+                    draw_maint_row(s, p, mut v, "mt_dns", "Flush DNS Cache", "Reset cached domain lookups", .FlushDns)
                     draw_h_rule_subtle(mut v, "mr1", p)
-                    draw_maint_row(s, p, mut v, "mt_qlc", "Clear QuickLook Cache", "qlmanage -r cache", .ResetQuickLookCache)
+                    draw_maint_row(s, p, mut v, "mt_qlc", "Clear QuickLook Cache", "Rebuild Finder preview thumbnails", .ResetQuickLookCache)
                     draw_h_rule_subtle(mut v, "mr2", p)
-                    draw_maint_row(s, p, mut v, "mt_qlg", "Reload QuickLook Generators", "qlmanage -r", .ResetQuickLookGenerators)
+                    draw_maint_row(s, p, mut v, "mt_qlg", "Reload QuickLook Generators", "Refresh Finder preview extensions", .ResetQuickLookGenerators)
                     draw_h_rule_subtle(mut v, "mr3", p)
-                    draw_maint_row(s, p, mut v, "mt_font", "Reset User Font Cache", "atsutil databases -removeUser", .ClearUserFontCache)
+                    draw_maint_row(s, p, mut v, "mt_font", "Reset User Font Cache", "Rebuild your user font database", .ClearUserFontCache)
                     draw_h_rule(mut v, "mr4", p)
 
                     v.row("mt_trash", ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_4, SP_4) }) { mut v =>
@@ -241,13 +241,13 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn draw_maint_row(s: AppState, p: Palette, mut v: ui.View<Msg>, key: str, title: str, cmd_hint: str, task: MaintenanceTaskId) {
+priv fn draw_maint_row(s: AppState, p: Palette, mut v: ui.View<Msg>, key: str, title: str, detail: str, task: MaintenanceTaskId) {
     v.row(key, ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_4, SP_3) }) { mut v =>
         v.col("t", ui.Box { w: .Fill, gap: 2.0f32 }) { mut v =>
             let h = st_heading(mut v, p, FS_BASE)
-            let c = st_mono(mut v, FS_XS, p.ink_muted)
+            let c = st_muted(mut v, p, FS_XS)
             v.text("h", title, h)
-            v.text("c", cmd_hint, c)
+            v.text("c", detail, c)
         }
         draw_button(mut v, "run", p, if s.dry_run { "Preview" } else { "Run" }, .Secondary, .Neutral, Msg.RunMaintenance { task })
     }

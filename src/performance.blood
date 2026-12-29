@@ -119,7 +119,7 @@ pub fn run_maintenance_task(task: MaintenanceTaskId, dry_run: bool) -> Maintenan
                 return MaintenanceResult {
                     task_name: "Flush DNS Cache",
                     ok: true,
-                    detail: "Dry run — would execute `dscacheutil -flushcache`",
+                    detail: "Preview: would reset the macOS DNS cache.",
                 }
             }
             run_simple_cmd("Flush DNS Cache", "/usr/bin/dscacheutil", ["-flushcache"])
@@ -129,7 +129,7 @@ pub fn run_maintenance_task(task: MaintenanceTaskId, dry_run: bool) -> Maintenan
                 return MaintenanceResult {
                     task_name: "Clear QuickLook Cache",
                     ok: true,
-                    detail: "Dry run — would execute `qlmanage -r cache`",
+                    detail: "Preview: would clear Finder QuickLook thumbnails.",
                 }
             }
             run_simple_cmd("Clear QuickLook Cache", "/usr/bin/qlmanage", ["-r", "cache"])
@@ -139,7 +139,7 @@ pub fn run_maintenance_task(task: MaintenanceTaskId, dry_run: bool) -> Maintenan
                 return MaintenanceResult {
                     task_name: "Reload QuickLook Generators",
                     ok: true,
-                    detail: "Dry run — would execute `qlmanage -r`",
+                    detail: "Preview: would reload Finder preview extensions.",
                 }
             }
             run_simple_cmd("Reload QuickLook Generators", "/usr/bin/qlmanage", ["-r"])
@@ -149,7 +149,7 @@ pub fn run_maintenance_task(task: MaintenanceTaskId, dry_run: bool) -> Maintenan
                 return MaintenanceResult {
                     task_name: "Reset User Font Cache",
                     ok: true,
-                    detail: "Dry run — would execute `atsutil databases -removeUser`",
+                    detail: "Preview: would rebuild your user font database.",
                 }
             }
             run_simple_cmd("Reset User Font Cache", "/usr/bin/atsutil", ["databases", "-removeUser"])
@@ -159,7 +159,7 @@ pub fn run_maintenance_task(task: MaintenanceTaskId, dry_run: bool) -> Maintenan
                 return MaintenanceResult {
                     task_name: "Empty User Trash",
                     ok: true,
-                    detail: "Dry run — would permanently empty ~/.Trash",
+                    detail: "Preview: would permanently empty ~/.Trash.",
                 }
             }
             let (removed, msg) = empty_trash_raw()
@@ -167,7 +167,7 @@ pub fn run_maintenance_task(task: MaintenanceTaskId, dry_run: bool) -> Maintenan
                 MaintenanceResult {
                     task_name: "Empty User Trash",
                     ok: false,
-                    detail: if msg.is_empty() { "Could not read ~/.Trash" } else { msg },
+                    detail: if msg.is_empty() { "Could not read ~/.Trash. Grant Full Disk Access and try again." } else { msg },
                 }
             } else if !msg.is_empty() {
                 MaintenanceResult {
@@ -179,7 +179,11 @@ pub fn run_maintenance_task(task: MaintenanceTaskId, dry_run: bool) -> Maintenan
                 MaintenanceResult {
                     task_name: "Empty User Trash",
                     ok: true,
-                    detail: "Emptied $removed item(s) from Trash",
+                    detail: if removed == 1 {
+                        "Emptied 1 item from Trash."
+                    } else {
+                        "Emptied $removed items from Trash."
+                    },
                 }
             }
         }
@@ -200,14 +204,14 @@ priv fn run_simple_cmd(task_name: str, bin: str, args: Vec<str>) -> MaintenanceR
                         MaintenanceResult {
                             task_name: task_name.clone(),
                             ok: true,
-                            detail: "Completed cleanly in ${out.elapsed_ms} ms",
+                            detail: "Completed in ${format_duration_ms(out.elapsed_ms)}.",
                         }
                     } else {
                         let err = out.stderr.trim()
                         MaintenanceResult {
                             task_name: task_name.clone(),
                             ok: false,
-                            detail: if err.is_empty() { "Exited with status $code" } else { err },
+                            detail: if err.is_empty() { "Task stopped with error code $code. Check permissions and try again." } else { err },
                         }
                     }
                 }
@@ -215,14 +219,14 @@ priv fn run_simple_cmd(task_name: str, bin: str, args: Vec<str>) -> MaintenanceR
                     MaintenanceResult {
                         task_name: task_name.clone(),
                         ok: false,
-                        detail: "Terminated by signal $number",
+                        detail: "Task was interrupted (signal $number). Try running it again.",
                     }
                 }
                 .Unknown => {
                     MaintenanceResult {
                         task_name: task_name.clone(),
                         ok: false,
-                        detail: "Exited with unknown status",
+                        detail: "Task stopped with an unknown error. Try running it again.",
                     }
                 }
             }
@@ -231,7 +235,7 @@ priv fn run_simple_cmd(task_name: str, bin: str, args: Vec<str>) -> MaintenanceR
             MaintenanceResult {
                 task_name: task_name.clone(),
                 ok: false,
-                detail: "Failed to run command: ${io_err.path}",
+                detail: "Could not start ${io_err.path}. Check that macOS system utilities are available.",
             }
         }
     }

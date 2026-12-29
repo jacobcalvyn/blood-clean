@@ -58,7 +58,7 @@ pub fn draw_space_lens(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     EmptyCopy {
                         symbol: "internaldrive",
                         title: "See which folders use the most storage",
-                        detail: "Measures actual disk usage per folder safely without following symbolic links.",
+                        detail: "Measures actual disk usage per folder without following symlinks.",
                     },
                     "Analyze Home  ⌘R",
                     .Primary,
