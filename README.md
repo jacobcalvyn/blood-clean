@@ -5,6 +5,16 @@ Blood Clean is an open-source native macOS cleaner, disk analyzer, application u
 > [!WARNING]
 > **AI-Built & Pre-Alpha Disclaimer:** Blood Clean was built end-to-end using **Google Gemini** in **Google Antigravity** on top of **Blood (`v0.0.26`, early pre-alpha)**. There is **no guarantee of security, data safety, or production stability**. Blood offers no backward compatibility before `v1.0`, and this project has not undergone an independent security audit. Always keep backups and review results in **Dry Run Mode** before enabling live cleanup.
 
+## Preview
+
+*Rendered with synthetic fixture data via `--demo` in Blood's official `ui.tokens` Light & Dark themes (switchable live to macOS Aqua with `Cmd+Shift+T`).*
+
+| Smart Care (Blood Light, default) | Smart Care (Blood Dark) |
+| :---: | :---: |
+| ![Blood Clean Smart Care in Blood Light theme](docs/screenshots/smart-care-blood-light.png) | ![Blood Clean Smart Care in Blood Dark theme](docs/screenshots/smart-care-blood-dark.png) |
+
+![Blood Clean Space Lens in Blood Light theme](docs/screenshots/space-lens-blood-light.png)
+
 ## Requirements
 
 - **Mac:** Apple Silicon (`arm64`) running macOS 14.4+ (default Blood target: macOS 15.0+)
@@ -48,6 +58,7 @@ To inspect all app containers and Trash bins, grant **Full Disk Access** once in
 | `--dark` | Start the app in Dark Mode |
 | `--tab=cleanup\|space\|clutter\|apps\|perf` | Open directly on a specific module |
 | `--autoscan` | Run the initial scan automatically on launch |
+| `--demo` | Launch with synthetic demo data (no disk scan) |
 
 ## Build, Test & Run
 

@@ -261,7 +261,8 @@ pub fn draw_space_lens(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                             v.col_ix(ei, ui.Box { w: .Fill, gap: 0.0f32 }) { mut v =>
                                 v.row("r", ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_2, SP_2), style: r_st }) { mut v =>
                                     v.on_click(Msg.SelectSpaceEntry { idx: ei })
-                                    draw_macos_file_icon(mut v, "ic", ent.path, 20.0f32)
+                                    let ic_path = if s.demo_mode && ent.is_dir { "/private/tmp" } else { ent.path }
+                                    draw_macos_file_icon(mut v, "ic", ic_path, 20.0f32)
                                     v.col("info", ui.Box { w: .Fill, gap: 2.0f32 }) { mut v =>
                                         v.text("n", truncate_tail(ent.name, 34), name_st)
                                         let meta_line = if ent.truncated {

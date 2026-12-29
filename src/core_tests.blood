@@ -675,8 +675,10 @@ priv fn step_retained_zero_alloc(mut w: ui.Scene<Msg>, state: AppState, mut sh: 
 }
 
 test "retained warm UI frame allocates zero heap memory" {
-    let state = make_test_ui_state()
-    state.tab = .Cleanup
+    let state = make_demo_state(.Blood, false, .SmartCare)
+    assert state.demo_mode
+    assert state.smart_care_reclaimable() > 0
+    assert state.lookup_space_cache("/Users/demo") is .Some(_)
     let w = ui.Scene.open<Msg>(1024, 1220.0f32, 780.0f32)
     let sh = ui.FakeShell {}
     // Warm up two frames so caches, styles, and glyph metrics settle.

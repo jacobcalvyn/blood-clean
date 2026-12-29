@@ -107,6 +107,7 @@ pub struct AppState {
     pub macos_info: str
     pub full_disk_access: bool = false
     pub dry_run: bool = true
+    pub demo_mode: bool = false
     pub theme_style: ThemeStyle = .Blood
     pub dark_mode: bool = false
 

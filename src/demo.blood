@@ -1,0 +1,269 @@
+/// Sanitized synthetic fixture dataset for `--demo` previews and public documentation screenshots.
+/// Contains zero real filesystem paths, user names, hardware serials, or live host telemetry.
+namespace blood_clean
+
+pub fn make_demo_state(style: ThemeStyle, dark: bool, tab: NavTab) -> AppState {
+    let home = "/Users/demo"
+
+    let junk_cats: Vec<JunkCategory> = [
+        JunkCategory {
+            id: "user_caches",
+            title: "User App Caches",
+            subtitle: "Temporary data stored by macOS apps that regenerates automatically",
+            badge: "Safe",
+            risk: .Safe,
+            items: [
+                JunkItem { name: "playwright-browsers", path: "$home/Library/Caches/playwright-browsers", size_bytes: 2_840_000_000, file_count: 8_420, selected: true },
+                JunkItem { name: "com.example.studio", path: "$home/Library/Caches/com.example.studio", size_bytes: 1_920_000_000, file_count: 5_112, selected: true },
+                JunkItem { name: "go-build", path: "$home/Library/Caches/go-build", size_bytes: 1_180_000_000, file_count: 9_640, selected: true },
+                JunkItem { name: "com.example.music", path: "$home/Library/Caches/com.example.music", size_bytes: 640_000_000, file_count: 1_890, selected: true },
+            ],
+        },
+        JunkCategory {
+            id: "user_logs",
+            title: "User App Logs",
+            subtitle: "Diagnostic logs and crash reports accumulated by desktop apps",
+            badge: "Safe",
+            risk: .Safe,
+            items: [
+                JunkItem { name: "DiagnosticReports", path: "$home/Library/Logs/DiagnosticReports", size_bytes: 185_000_000, file_count: 214, selected: true },
+                JunkItem { name: "CoreSimulator", path: "$home/Library/Logs/CoreSimulator", size_bytes: 112_000_000, file_count: 168, selected: true },
+            ],
+        },
+        JunkCategory {
+            id: "xcode_dev",
+            title: "Xcode & Apple Dev Junk",
+            subtitle: "Build intermediates, simulator caches, and device symbol files",
+            badge: "Dev",
+            risk: .Safe,
+            items: [
+                JunkItem { name: "Xcode DerivedData", path: "$home/Library/Developer/Xcode/DerivedData", size_bytes: 6_420_000_000, file_count: 24_810, selected: true },
+                JunkItem { name: "CoreSimulator Caches", path: "$home/Library/Developer/CoreSimulator/Caches", size_bytes: 2_150_000_000, file_count: 4_120, selected: true },
+            ],
+        },
+        JunkCategory {
+            id: "dev_caches",
+            title: "Developer Package Caches",
+            subtitle: "Downloaded tarballs and build caches from package managers",
+            badge: "Dev",
+            risk: .Safe,
+            items: [
+                JunkItem { name: "Homebrew Downloads", path: "$home/Library/Caches/Homebrew", size_bytes: 3_120_000_000, file_count: 342, selected: true },
+                JunkItem { name: "npm Cache", path: "$home/.npm/_cacache", size_bytes: 1_840_000_000, file_count: 14_230, selected: true },
+                JunkItem { name: "Cargo Registry Cache", path: "$home/.cargo/registry/cache", size_bytes: 960_000_000, file_count: 2_615, selected: true },
+            ],
+        },
+        JunkCategory {
+            id: "browser_caches",
+            title: "Browser Caches",
+            subtitle: "Cached web media and scripts; passwords, cookies, and history stay untouched",
+            badge: "Safe",
+            risk: .Safe,
+            items: [
+                JunkItem { name: "Browser Web Cache", path: "$home/Library/Caches/Browser/Default", size_bytes: 1_340_000_000, file_count: 7_420, selected: true },
+            ],
+        },
+        JunkCategory {
+            id: "ai_clutter",
+            title: "AI & Model Caches",
+            subtitle: "Downloaded weights and inference caches (unchecked by default for review)",
+            badge: "Review",
+            risk: .Review,
+            items: [
+                JunkItem { name: "Hugging Face Hub Cache", path: "$home/.cache/huggingface/hub", size_bytes: 4_820_000_000, file_count: 128, selected: false },
+            ],
+        },
+        JunkCategory {
+            id: "user_trash",
+            title: "Trash Bins",
+            subtitle: "Files in your macOS Trash (permanently deleted when cleaned)",
+            badge: "Review",
+            risk: .Review,
+            items: [
+                JunkItem { name: "old-recording.mov", path: "$home/.Trash/old-recording.mov", size_bytes: 910_000_000, file_count: 1, selected: false, is_trash_entry: true },
+            ],
+        },
+    ]
+
+    let junk = JunkScanReport { categories: move junk_cats, elapsed_ms: 1_380 }
+    junk.recompute_totals()
+
+    let space_entries: Vec<SpaceEntry> = [
+        SpaceEntry { name: "Library", path: "$home/Library", size_bytes: 148_000_000_000, file_count: 92_410, is_dir: true, share_pct: 34.2 },
+        SpaceEntry { name: "Projects", path: "$home/Projects", size_bytes: 112_000_000_000, file_count: 68_320, is_dir: true, share_pct: 25.9 },
+        SpaceEntry { name: "Applications", path: "$home/Applications", size_bytes: 68_400_000_000, file_count: 18_250, is_dir: true, share_pct: 15.8 },
+        SpaceEntry { name: "Downloads", path: "$home/Downloads", size_bytes: 44_200_000_000, file_count: 1_840, is_dir: true, share_pct: 10.2 },
+        SpaceEntry { name: "Documents", path: "$home/Documents", size_bytes: 28_600_000_000, file_count: 9_412, is_dir: true, share_pct: 6.6 },
+        SpaceEntry { name: "Movies", path: "$home/Movies", size_bytes: 19_800_000_000, file_count: 64, is_dir: true, share_pct: 4.6 },
+        SpaceEntry { name: "Pictures", path: "$home/Pictures", size_bytes: 11_600_000_000, file_count: 3_920, is_dir: true, share_pct: 2.7 },
+    ]
+    let space = SpaceLensSnapshot {
+        root_path: home.clone(),
+        total_bytes: 432_600_000_000,
+        entries: move space_entries,
+        elapsed_ms: 1_740,
+    }
+
+    let clutter = ClutterReport {
+        large_files: [
+            ClutterFile { name: "product-launch-4k.mov", path: "$home/Movies/product-launch-4k.mov", size_bytes: 2_450_000_000, mtime_secs: 1_760_000_000, age_label: "2 months ago", kind_tag: "Video", selected: false },
+            ClutterFile { name: "local-llm-q4.gguf", path: "$home/Downloads/local-llm-q4.gguf", size_bytes: 4_120_000_000, mtime_secs: 1_762_000_000, age_label: "1 month ago", kind_tag: "Model", selected: false },
+            ClutterFile { name: "design-archive-2026.zip", path: "$home/Documents/design-archive-2026.zip", size_bytes: 980_000_000, mtime_secs: 1_755_000_000, age_label: "3 months ago", kind_tag: "Archive", selected: false },
+        ],
+        installers: [
+            ClutterFile { name: "SDK-Installer-15.dmg", path: "$home/Downloads/SDK-Installer-15.dmg", size_bytes: 620_000_000, mtime_secs: 1_763_000_000, age_label: "12 days ago", kind_tag: "Installer", selected: true },
+            ClutterFile { name: "Toolchain-Setup.pkg", path: "$home/Downloads/Toolchain-Setup.pkg", size_bytes: 245_000_000, mtime_secs: 1_761_000_000, age_label: "28 days ago", kind_tag: "Installer", selected: true },
+        ],
+        duplicate_groups: [
+            DuplicateGroup {
+                hash_short: "a94f21c8e310",
+                file_size: 480_000_000,
+                wasted_bytes: 480_000_000,
+                copies: [
+                    DuplicateCopy { name: "demo-capture.mov", path: "$home/Movies/demo-capture.mov", mtime_secs: 1_760_000_000, is_original: true, selected: false },
+                    DuplicateCopy { name: "demo-capture copy.mov", path: "$home/Downloads/demo-capture copy.mov", mtime_secs: 1_764_000_000, is_original: false, selected: true },
+                ],
+            },
+            DuplicateGroup {
+                hash_short: "7d3e90ab5142",
+                file_size: 165_000_000,
+                wasted_bytes: 330_000_000,
+                copies: [
+                    DuplicateCopy { name: "release-bundle.zip", path: "$home/Documents/release-bundle.zip", mtime_secs: 1_759_000_000, is_original: true, selected: false },
+                    DuplicateCopy { name: "release-bundle (1).zip", path: "$home/Downloads/release-bundle (1).zip", mtime_secs: 1_761_000_000, is_original: false, selected: true },
+                    DuplicateCopy { name: "release-bundle (2).zip", path: "$home/Desktop/release-bundle (2).zip", mtime_secs: 1_762_000_000, is_original: false, selected: true },
+                ],
+            },
+        ],
+        total_large_bytes: 7_550_000_000,
+        total_installer_bytes: 865_000_000,
+        total_duplicate_wasted: 810_000_000,
+        scanned_file_count: 1_284,
+        elapsed_ms: 482,
+    }
+
+    let apps = AppsReport {
+        apps: [
+            InstalledApp {
+                name: "Studio IDE",
+                bundle_id: "com.example.studio-ide",
+                version: "4.2.1",
+                path: "/Applications/Studio IDE.app",
+                bundle_bytes: 1_420_000_000,
+                leftovers_bytes: 3_240_000_000,
+                x86_slice_bytes: 280_000_000,
+                arch: .Universal,
+                is_running: true,
+                leftovers: [
+                    AppLeftover { label: "App Support", path: "$home/Library/Application Support/Studio IDE", size_bytes: 2_890_000_000, selected: true },
+                    AppLeftover { label: "Caches", path: "$home/Library/Caches/com.example.studio-ide", size_bytes: 350_000_000, selected: true },
+                ],
+            },
+            InstalledApp {
+                name: "Container Desktop",
+                bundle_id: "com.example.containers",
+                version: "2.8.0",
+                path: "/Applications/Container Desktop.app",
+                bundle_bytes: 980_000_000,
+                leftovers_bytes: 12_400_000_000,
+                x86_slice_bytes: 0,
+                arch: .AppleSilicon,
+                is_running: false,
+                leftovers: [
+                    AppLeftover { label: "Container", path: "$home/Library/Containers/com.example.containers", size_bytes: 12_400_000_000, selected: true },
+                ],
+            },
+            InstalledApp {
+                name: "Vector Pro",
+                bundle_id: "com.example.vector",
+                version: "3.1.4",
+                path: "/Applications/Vector Pro.app",
+                bundle_bytes: 640_000_000,
+                leftovers_bytes: 420_000_000,
+                x86_slice_bytes: 195_000_000,
+                arch: .Universal,
+                is_running: false,
+                leftovers: [
+                    AppLeftover { label: "Caches", path: "$home/Library/Caches/com.example.vector", size_bytes: 420_000_000, selected: true },
+                ],
+            },
+            InstalledApp {
+                name: "Audio Lab",
+                bundle_id: "com.example.audiolab",
+                version: "1.9.2",
+                path: "/Applications/Audio Lab.app",
+                bundle_bytes: 510_000_000,
+                leftovers_bytes: 95_000_000,
+                x86_slice_bytes: 0,
+                arch: .AppleSilicon,
+                is_running: false,
+                leftovers: [
+                    AppLeftover { label: "Preferences", path: "$home/Library/Preferences/com.example.audiolab.plist", size_bytes: 95_000_000, selected: true },
+                ],
+            },
+        ],
+        elapsed_ms: 890,
+    }
+    apps.recompute_totals()
+
+    let perf = PerformanceSnapshot {
+        metrics: SystemMetrics {
+            mem_total: 34_359_738_368,
+            mem_used: 15_461_882_265,
+            mem_wired: 3_435_973_836,
+            mem_compressed: 1_288_490_188,
+            mem_cached: 6_442_450_944,
+            mem_free: 18_897_856_103,
+            cpu_user_pct: 11.4,
+            cpu_sys_pct: 4.8,
+            cpu_idle_pct: 83.8,
+            cpu_cores: 12u32,
+            thermal_state: 0u32,
+            uptime_secs: 184_200,
+            battery_pct: 88,
+            battery_charging: 1,
+        },
+        disk: DiskStats {
+            total_bytes: 1_000_000_000_000,
+            free_bytes: 286_000_000_000,
+            available_important_bytes: 334_000_000_000,
+            purgeable_bytes: 48_000_000_000,
+            used_bytes: 714_000_000_000,
+        },
+        processes: [
+            ProcessRow { pid: 1042, rss_bytes: 1_680_000_000, cpu_ms: 48_200, threads: 34, name: "Studio IDE", path: "/Applications/Studio IDE.app" },
+            ProcessRow { pid: 418, rss_bytes: 940_000_000, cpu_ms: 91_400, threads: 18, name: "WindowServer", path: "/System/Library/PrivateFrameworks/SkyLight.framework" },
+            ProcessRow { pid: 2180, rss_bytes: 612_000_000, cpu_ms: 19_800, threads: 22, name: "clangd", path: "/usr/bin/clangd" },
+            ProcessRow { pid: 1840, rss_bytes: 428_000_000, cpu_ms: 12_100, threads: 14, name: "Browser Helper", path: "/Applications/Browser.app" },
+            ProcessRow { pid: 512, rss_bytes: 215_000_000, cpu_ms: 8_400, threads: 9, name: "Finder", path: "/System/Library/CoreServices/Finder.app" },
+        ],
+        launch_items: [
+            LaunchItem { label: "com.example.studio.updater", path: "$home/Library/LaunchAgents/com.example.studio.updater.plist", scope: .UserAgent, size_bytes: 4_096, removable: true },
+            LaunchItem { label: "com.example.sync.helper", path: "$home/Library/LaunchAgents/com.example.sync.helper.plist", scope: .UserAgent, size_bytes: 4_096, removable: true },
+            LaunchItem { label: "org.example.local.daemon", path: "/Library/LaunchDaemons/org.example.local.daemon.plist", scope: .SystemDaemon, size_bytes: 4_096, removable: false },
+        ],
+    }
+
+    let state = AppState {
+        home: home.clone(),
+        macos_info: "Apple Silicon · macOS 15.4",
+        full_disk_access: true,
+        dry_run: true,
+        demo_mode: true,
+        theme_style: style,
+        dark_mode: dark,
+        tab,
+        has_smart_care: true,
+        has_junk_scan: true,
+        junk: move junk,
+        has_space_scan: true,
+        space: move space,
+        has_clutter_scan: true,
+        clutter: move clutter,
+        has_apps_scan: true,
+        apps: move apps,
+        perf: move perf,
+    }
+    state.cache_space_snapshot(state.space)
+    state
+}

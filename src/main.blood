@@ -840,6 +840,7 @@ pub fn handle_ui_msg(
             s.full_disk_access = has_full_disk_access()
         }
         .TickTelemetry => {
+            if s.demo_mode { return }
             s.perf.metrics = get_system_metrics()
             s.perf.disk = get_disk_stats("/")
             if s.tab == .Performance || s.tab == .SmartCare {
@@ -1105,6 +1106,7 @@ pub fn main() -> u8 {
 
         let start_tab: NavTab = .SmartCare
         let auto_scan = false
+        let demo_mode = false
         let start_dark = false
         let start_style: ThemeStyle = .Blood
         let cli_args = std.os.args()
@@ -1121,6 +1123,8 @@ pub fn main() -> u8 {
                 start_tab = .Performance
             } else if a == "--autoscan" {
                 auto_scan = true
+            } else if a == "--demo" {
+                demo_mode = true
             } else if a == "--dark" {
                 start_dark = true
             } else if a == "--theme=aqua" {
@@ -1130,15 +1134,19 @@ pub fn main() -> u8 {
             }
         }
 
-        let state = AppState {
-            home: home.clone(),
-            macos_info,
-            full_disk_access: fda,
-            theme_style: start_style,
-            dark_mode: start_dark,
-            tab: start_tab,
-            perf: move init_perf,
-            space: SpaceLensSnapshot { root_path: home.clone() },
+        let state = if demo_mode {
+            make_demo_state(start_style, start_dark, start_tab)
+        } else {
+            AppState {
+                home: home.clone(),
+                macos_info,
+                full_disk_access: fda,
+                theme_style: start_style,
+                dark_mode: start_dark,
+                tab: start_tab,
+                perf: move init_perf,
+                space: SpaceLensSnapshot { root_path: home.clone() },
+            }
         }
 
         let mailbox = std.sync.Shared.new_mutex(WorkerMailbox {})
@@ -1151,7 +1159,7 @@ pub fn main() -> u8 {
         defer std.sync.Channel.release(move maint_jobs)
 
         // Optional synchronous startup scan when invoked with `--autoscan` (e.g., CLI snapshot checks).
-        if auto_scan {
+        if auto_scan && !demo_mode {
             match start_tab {
                 .SmartCare => {
                     state.junk = scan_system_junk(home, fda, active_gen, 0u64)
