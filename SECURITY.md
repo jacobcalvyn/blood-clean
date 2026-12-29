@@ -9,7 +9,7 @@ Blood Clean is built end-to-end with **Google Gemini** in **Google Antigravity**
 
 ## Safety Architecture & Guardrails
 
-Although Blood Clean carries no formal warranty, it enforces several defense-in-depth measures for local disk operations:
+Although Blood Clean does not carry a formal warranty, it enforces several defense-in-depth measures for local disk operations:
 
 1. **Dry Run by default:** Launches in preview mode (`dry_run: true`) so scans and clean actions simulate without changing files until you explicitly switch to Live Safe Trash.
 2. **Reversible Trash deletion:** Live cleanups call macOS `NSFileManager.trashItemAtURL` to move items to Finder Trash rather than unlinking them directly. The only permanent deletion paths are **Empty User Trash** and opt-in **Trash Bins** entries, which require explicit confirmation and verify via `realpath()` that targets live strictly inside `~/.Trash`.

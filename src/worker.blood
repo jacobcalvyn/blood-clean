@@ -2,10 +2,10 @@
 namespace blood_clean
 
 pub enum ScanJob {
-    SmartCare
+    SmartCare { large_min_bytes: u64 }
     SystemJunk
     SpaceLens { dir: str }
-    MyClutter
+    MyClutter { large_min_bytes: u64 }
     Applications
 }
 
@@ -67,7 +67,7 @@ pub fn execute_worker_job(
     let has_fda = has_full_disk_access()
 
     match move pkt.job {
-        .SmartCare => {
+        .SmartCare { large_min_bytes } => {
             set_progress(mailbox, gen, "Scanning caches, clutter, apps, and performance in parallel…", 0.25f32)
 
             let (junk, clutter, apps, perf) = scope {
@@ -75,7 +75,7 @@ pub fn execute_worker_job(
                     scan_system_junk(home, has_fda, active_gen, gen)
                 }
                 let t_clutter = fork {
-                    scan_my_clutter(home, has_fda, active_gen, gen)
+                    scan_my_clutter(home, has_fda, active_gen, gen, large_min_bytes)
                 }
                 let t_apps = fork {
                     scan_applications(home, has_fda, active_gen, gen)
@@ -126,9 +126,9 @@ pub fn execute_worker_job(
             }
             publish_scan_result(mailbox, gen, "Space Lens updated", .SpaceDone { snapshot: move snap })
         }
-        .MyClutter => {
+        .MyClutter { large_min_bytes } => {
             set_progress(mailbox, gen, "Scanning duplicates, large files, and installers…", 0.30f32)
-            let report = scan_my_clutter(home, has_fda, active_gen, gen)
+            let report = scan_my_clutter(home, has_fda, active_gen, gen, large_min_bytes)
             if is_cancelled(active_gen, gen) {
                 finish_worker_cancelled(mailbox, gen)
                 return

@@ -30,6 +30,7 @@ pub fn draw_nav_icon<Msg>(mut v: ui.View<Msg>, key: str, tab: NavTab, color: ui.
         .MyClutter => "doc.on.doc"
         .Applications => "square.grid.2x2"
         .Performance => "waveform.path.ecg"
+        .Settings => "gearshape"
     }
     v.system_symbol(key, sym, 18.0f32, 13.5f32, 1u8, .Color { color })
 }

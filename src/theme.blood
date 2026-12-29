@@ -581,7 +581,12 @@ pub fn st_tab_item<Msg>(mut v: ui.View<Msg>, p: Palette, active: bool) -> ui.Sty
         border: .Some(if active { p.border_control } else { ui.Color.clear() }),
         border_w: 1.0f32,
         color: .Some(if active { p.ink_primary } else { p.ink_secondary }),
-        font: ui.Font { size_pt: FS_SM, face: if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, explicit_face: true },
+        font: ui.Font {
+            size_pt: FS_SM,
+            face: if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR },
+            explicit_face: true,
+            tabular_digits: true,
+        },
         pad: ui.Insets.xy(SP_3, SP_2),
         radius: RAD_MD,
         corners: .Rounded,

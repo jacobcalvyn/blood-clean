@@ -244,6 +244,16 @@ pub fn make_demo_state(style: ThemeStyle, dark: bool, tab: NavTab) -> AppState {
         ],
     }
 
+    let demo_cfg = AppConfig {
+        theme_style: style,
+        dark_mode: dark,
+        dry_run_default: true,
+        show_menu_bar: true,
+        show_menu_bar_stats: true,
+        keep_running_on_close: false,
+        auto_scan_on_launch: false,
+        large_file_min_mb: 50,
+    }
     let state = AppState {
         home: home.clone(),
         macos_info: "Apple Silicon · macOS 15.4",
@@ -252,6 +262,10 @@ pub fn make_demo_state(style: ThemeStyle, dark: bool, tab: NavTab) -> AppState {
         demo_mode: true,
         theme_style: style,
         dark_mode: dark,
+        config: demo_cfg,
+        persist_config: false,
+        login_item_status: .Enabled,
+        app_bundle_path: "/Applications/Blood Clean.app",
         tab,
         has_smart_care: true,
         has_junk_scan: true,

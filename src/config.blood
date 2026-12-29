@@ -1,0 +1,124 @@
+/// Persistent macOS application preferences (`NSUserDefaults`) and menu bar synchronization.
+namespace blood_clean
+
+@derive(Copy, Eq)
+pub struct AppConfig {
+    pub theme_style: ThemeStyle = .Blood
+    pub dark_mode: bool = false
+    pub dry_run_default: bool = true
+    pub show_menu_bar: bool = false
+    pub show_menu_bar_stats: bool = true
+    pub keep_running_on_close: bool = false
+    pub auto_scan_on_launch: bool = false
+    pub large_file_min_mb: u64 = 50
+}
+
+/// Normalizes large-file threshold into supported preset steps (50, 100, 250, or 500 MB).
+pub fn normalize_large_file_mb(mb: u64) -> u64 {
+    if mb >= 500 {
+        500
+    } else if mb >= 250 {
+        250
+    } else if mb >= 100 {
+        100
+    } else {
+        50
+    }
+}
+
+/// Converts large-file threshold in decimal MB into byte floor (clamped cleanly).
+pub fn large_file_threshold_bytes(cfg: AppConfig) -> u64 {
+    normalize_large_file_mb(cfg.large_file_min_mb).saturating_mul(1_000_000)
+}
+
+/// True only when hiding the main window can safely keep Blood Clean reachable via the macOS menu bar.
+pub fn is_background_menu_bar_active(cfg: AppConfig, demo_mode: bool) -> bool {
+    cfg.show_menu_bar && cfg.keep_running_on_close && !demo_mode
+}
+
+/// Serializes preferences into deterministic key=value lines for `NSUserDefaults`.
+pub fn serialize_config(cfg: AppConfig) -> str {
+    let theme = match cfg.theme_style {
+        .Blood => "blood"
+        .Aqua => "aqua"
+    }
+    let dark = if cfg.dark_mode { "1" } else { "0" }
+    let dry = if cfg.dry_run_default { "1" } else { "0" }
+    let mb = if cfg.show_menu_bar { "1" } else { "0" }
+    let mb_stats = if cfg.show_menu_bar_stats { "1" } else { "0" }
+    let keep_bg = if cfg.keep_running_on_close { "1" } else { "0" }
+    let auto_scan = if cfg.auto_scan_on_launch { "1" } else { "0" }
+    let min_mb = normalize_large_file_mb(cfg.large_file_min_mb)
+    "bc_theme_style=$theme\nbc_dark_mode=$dark\nbc_dry_run_default=$dry\nbc_show_menu_bar=$mb\nbc_show_menu_bar_stats=$mb_stats\nbc_keep_running_on_close=$keep_bg\nbc_auto_scan_on_launch=$auto_scan\nbc_large_file_min_mb=$min_mb\n"
+}
+
+/// Parses key=value preference lines, safely falling back to defaults on missing or invalid entries.
+pub fn parse_config(raw: str) -> AppConfig {
+    let cfg = AppConfig {}
+    if raw.is_empty() {
+        return cfg
+    }
+    for line in raw.lines() {
+        if line.is_empty() { continue }
+        let parts = line.split("=")
+        if parts.len() < 2 { continue }
+        let k = parts[0]
+        let v = parts[1]
+        if k == "bc_theme_style" {
+            if v == "aqua" {
+                cfg.theme_style = .Aqua
+            } else if v == "blood" {
+                cfg.theme_style = .Blood
+            }
+        } else if k == "bc_dark_mode" {
+            cfg.dark_mode = v == "1" || v == "true"
+        } else if k == "bc_dry_run_default" {
+            cfg.dry_run_default = !(v == "0" || v == "false")
+        } else if k == "bc_show_menu_bar" {
+            cfg.show_menu_bar = v == "1" || v == "true"
+        } else if k == "bc_show_menu_bar_stats" {
+            cfg.show_menu_bar_stats = !(v == "0" || v == "false")
+        } else if k == "bc_keep_running_on_close" {
+            cfg.keep_running_on_close = v == "1" || v == "true"
+        } else if k == "bc_auto_scan_on_launch" {
+            cfg.auto_scan_on_launch = v == "1" || v == "true"
+        } else if k == "bc_large_file_min_mb" {
+            let parsed = (try std.num.parse_u64(v)).ok() ?? 50
+            cfg.large_file_min_mb = normalize_large_file_mb(parsed)
+        }
+    }
+    // Never keep hidden-on-close active without a visible menu bar anchor.
+    if !cfg.show_menu_bar {
+        cfg.keep_running_on_close = false
+    }
+    cfg
+}
+
+pub fn load_saved_config() -> AppConfig needs { MacUiSys } {
+    parse_config(load_prefs_raw())
+}
+
+pub fn save_app_config(cfg: AppConfig) needs { MacUiSys } {
+    let _ = save_prefs_raw(serialize_config(cfg))
+}
+
+/// Synchronizes the native macOS `NSStatusItem` with current config and live telemetry.
+pub fn sync_menu_bar_from_state(s: AppState) needs { MacUiSys } {
+    if !s.persist_config || s.demo_mode {
+        return
+    }
+    set_menu_bar_opts(MenuBarOpts {
+        enabled: s.config.show_menu_bar,
+        show_stats: s.config.show_menu_bar_stats,
+    })
+    if !s.config.show_menu_bar {
+        return
+    }
+    let title = format_bytes(s.perf.disk.free_bytes)
+    let used_pct = safe_ratio(s.perf.disk.used_bytes, s.perf.disk.total_bytes) * 100.0f32
+    let disk_line = "Macintosh HD: ${format_bytes(s.perf.disk.free_bytes)} free (${format_pct(used_pct.to_f64())} used)"
+    let mem_pct = safe_ratio(s.perf.metrics.mem_used, s.perf.metrics.mem_total) * 100.0f32
+    let cpu_pct = s.perf.metrics.cpu_user_pct + s.perf.metrics.cpu_sys_pct
+    let perf_line = "Memory: ${format_pct(mem_pct.to_f64())}  ·  CPU: ${format_pct(cpu_pct)}"
+    update_menu_bar(title, disk_line, perf_line, s.dry_run)
+}

@@ -112,10 +112,12 @@ pub fn scan_my_clutter(
     has_fda: bool,
     active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
     gen: u64,
+    large_min_bytes: u64 = 50_000_000,
 ) -> ClutterReport needs { std.sys.Fs, MacSys, std.tasks.Tasks } {
     let t0 = std.perf.now_ns()
     let now_secs = now_epoch_secs()
     let skip_tcc = !has_fda
+    let effective_large_min = if large_min_bytes < 1_000_000 { 50_000_000 } else { large_min_bytes }
 
     let root_specs: Vec<ClutterRootSpec> = [
         ClutterRootSpec { path: "$home/Downloads", include_installers: true },
@@ -182,7 +184,7 @@ pub fn scan_my_clutter(
                 })
             }
         }
-        if f.allocated_bytes >= 50_000_000 {
+        if f.allocated_bytes >= effective_large_min {
             large_files.push(ClutterFile {
                 name: f.name.clone(),
                 path: f.path.clone(),

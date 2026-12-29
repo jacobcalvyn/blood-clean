@@ -488,8 +488,142 @@ impl verify.Model<ModalSafetyState, ModalSafetyAct> for ModalSafetyModel {
     }
 }
 
+// ============================================================================
+// Finite-State Model 3: Menu Bar & Background Window Reachability Protocol
+// ============================================================================
+
+@derive(Copy, Eq, Hash)
+priv struct MenuBarBgState {
+    show_menu_bar: bool = false
+    keep_bg: bool = false
+    window_visible: bool = true
+    quit_requested: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum MenuBarBgAct {
+    ToggleShowMenuBar
+    ToggleKeepBg
+    CloseWindow
+    MenuBarOpenWindow
+    ResetDefaults
+    QuitApp
+    Idle
+}
+
+@derive(Copy)
+priv struct MenuBarBgModel {
+    buggy_orphan_keep_bg: bool = false
+    buggy_strand_hidden: bool = false
+}
+
+impl verify.Named<MenuBarBgAct> for MenuBarBgModel {
+    fn action_name(_m: MenuBarBgModel, a: MenuBarBgAct) -> str {
+        match a {
+            .ToggleShowMenuBar => "toggle_show_menu_bar"
+            .ToggleKeepBg => "toggle_keep_bg"
+            .CloseWindow => "close_window"
+            .MenuBarOpenWindow => "menubar_open_window"
+            .ResetDefaults => "reset_defaults"
+            .QuitApp => "quit_app"
+            .Idle => "idle"
+        }
+    }
+}
+
+impl verify.Model<MenuBarBgState, MenuBarBgAct> for MenuBarBgModel {
+    fn init(_m: MenuBarBgModel, mut out: Vec<MenuBarBgState>) {
+        out.push(MenuBarBgState {})
+    }
+
+    fn actions(_m: MenuBarBgModel, s: MenuBarBgState, mut out: Vec<MenuBarBgAct>) {
+        if s.quit_requested {
+            out.push(.Idle)
+            return
+        }
+        if s.window_visible {
+            out.push(.ToggleShowMenuBar)
+            out.push(.ToggleKeepBg)
+            out.push(.CloseWindow)
+            out.push(.ResetDefaults)
+        }
+        if s.show_menu_bar {
+            out.push(.MenuBarOpenWindow)
+            out.push(.QuitApp)
+            if !s.window_visible {
+                // Model disabling via external reset/prefs change while hidden
+                out.push(.ResetDefaults)
+            }
+        }
+        if out.is_empty() {
+            out.push(.Idle)
+        }
+    }
+
+    fn step(m: MenuBarBgModel, s: MenuBarBgState, a: MenuBarBgAct) -> Option<MenuBarBgState> {
+        let next = s
+        match a {
+            .ToggleShowMenuBar => {
+                if s.quit_requested { return .None }
+                next.show_menu_bar = !s.show_menu_bar
+                if !next.show_menu_bar && !m.buggy_orphan_keep_bg {
+                    next.keep_bg = false
+                    next.window_visible = true
+                }
+                .Some(next)
+            }
+            .ToggleKeepBg => {
+                if s.quit_requested { return .None }
+                next.keep_bg = !s.keep_bg
+                if next.keep_bg && !next.show_menu_bar {
+                    next.show_menu_bar = true
+                }
+                .Some(next)
+            }
+            .CloseWindow => {
+                if s.quit_requested || !s.window_visible { return .None }
+                if s.show_menu_bar && s.keep_bg {
+                    next.window_visible = false
+                } else {
+                    next.quit_requested = true
+                }
+                .Some(next)
+            }
+            .MenuBarOpenWindow => {
+                if s.quit_requested || !s.show_menu_bar { return .None }
+                next.window_visible = true
+                .Some(next)
+            }
+            .ResetDefaults => {
+                if s.quit_requested { return .None }
+                next.show_menu_bar = false
+                next.keep_bg = false
+                if !m.buggy_strand_hidden {
+                    next.window_visible = true
+                }
+                .Some(next)
+            }
+            .QuitApp => {
+                if s.quit_requested { return .None }
+                next.quit_requested = true
+                .Some(next)
+            }
+            .Idle => .Some(next)
+        }
+    }
+
+    fn check(_m: MenuBarBgModel, s: MenuBarBgState, mut broken: Vec<verify.FailureId>) {
+        if !s.quit_requested && !s.window_visible && !s.show_menu_bar {
+            broken.push(verify.FailureId.invariant("menubar", .Custom("stranded_invisible")))
+        }
+        if !s.quit_requested && s.keep_bg && !s.show_menu_bar {
+            broken.push(verify.FailureId.invariant("menubar", .Custom("orphan_keep_bg")))
+        }
+    }
+}
+
 @tag("verify")
-test "verify.spec exhaustively proves worker scan generation and modal safety state machines" {
+test "verify.spec exhaustively proves worker scan generation, modal safety, and menu bar reachability state machines" {
     let worker_sp = verify.spec<WorkerProtoModel, WorkerProtoState, WorkerProtoAct>(WorkerProtoModel {})
     let worker_space = worker_sp.explore(verify.ExploreOptions {
         name: "worker_scan_protocol",
@@ -505,10 +639,18 @@ test "verify.spec exhaustively proves worker scan generation and modal safety st
     })
     assert modal_space.is_exhausted()
     assert modal_space.states_len() == 12u64
+
+    let mb_sp = verify.spec<MenuBarBgModel, MenuBarBgState, MenuBarBgAct>(MenuBarBgModel {})
+    let mb_space = mb_sp.explore(verify.ExploreOptions {
+        name: "menubar_bg_protocol",
+        deadlock: true,
+    })
+    assert mb_space.is_exhausted()
+    assert mb_space.states_len() >= 6u64
 }
 
 @tag("verify")
-test "verify.breaks fail-first mutation gate catches planted worker and modal regressions" {
+test "verify.breaks fail-first mutation gate catches planted worker, modal, and menu bar regressions" {
     let m_clear = verify.spec<WorkerProtoModel, WorkerProtoState, WorkerProtoAct>(WorkerProtoModel {
         buggy_clear: true,
     })
@@ -533,6 +675,22 @@ test "verify.breaks fail-first mutation gate catches planted worker and modal re
         deadlock: true,
     })
 
+    let m_orphan = verify.spec<MenuBarBgModel, MenuBarBgState, MenuBarBgAct>(MenuBarBgModel {
+        buggy_orphan_keep_bg: true,
+    })
+    let res_orphan = m_orphan.try_explore(verify.ExploreOptions {
+        name: "mutant_orphan_keep_bg",
+        deadlock: true,
+    })
+
+    let m_strand = verify.spec<MenuBarBgModel, MenuBarBgState, MenuBarBgAct>(MenuBarBgModel {
+        buggy_strand_hidden: true,
+    })
+    let res_strand = m_strand.try_explore(verify.ExploreOptions {
+        name: "mutant_stranded_invisible",
+        deadlock: true,
+    })
+
     verify.assert_all_break([
         verify.breaks(
             "worker_stale_clear",
@@ -548,6 +706,16 @@ test "verify.breaks fail-first mutation gate catches planted worker and modal re
             "modal_shortcut_leak",
             res_leak.verdict,
             verify.BreakOptions { op: .Some("modal"), kind: .Some(.Custom("shortcut_leak")) },
+        ),
+        verify.breaks(
+            "menubar_orphan_keep_bg",
+            res_orphan.verdict,
+            verify.BreakOptions { op: .Some("menubar"), kind: .Some(.Custom("orphan_keep_bg")) },
+        ),
+        verify.breaks(
+            "menubar_stranded_invisible",
+            res_strand.verdict,
+            verify.BreakOptions { op: .Some("menubar"), kind: .Some(.Custom("stranded_invisible")) },
         ),
     ])
 }
@@ -619,4 +787,49 @@ test "taped fuzz test proves path joining, parent navigation, and normalization 
     let par = parent_dir_or_root(norm)
     assert par.starts_with("/")
     assert par.len() <= norm.len()
+}
+
+@tag("verify")
+test "verify.property proves AppConfig serialization round-trip and menu bar reachability invariant" {
+    let rt = verify.ReachTracker.new()
+    rt.expect(.Sometimes, "bg_active")
+    rt.expect(.Sometimes, "bg_blocked_without_menubar")
+
+    let thresholds: Vec<u64> = [0, 25, 50, 100, 250, 500, 1200]
+
+    verify.property(verify.TrialOptions { seed: 9103u64, trials: 200u64, name: "app_config_roundtrip" }) { mut t =>
+        let show_mb = t.pick(2u64) == 1u64
+        let keep_bg = t.pick(2u64) == 1u64
+        let raw_cfg = AppConfig {
+            theme_style: if t.pick(2u64) == 0u64 { .Blood } else { .Aqua },
+            dark_mode: t.pick(2u64) == 1u64,
+            dry_run_default: t.pick(2u64) == 1u64,
+            show_menu_bar: show_mb,
+            show_menu_bar_stats: t.pick(2u64) == 1u64,
+            keep_running_on_close: keep_bg,
+            auto_scan_on_launch: t.pick(2u64) == 1u64,
+            large_file_min_mb: thresholds[t.pick(thresholds.len())],
+        }
+        let parsed = parse_config(serialize_config(raw_cfg))
+        let bg_active = is_background_menu_bar_active(parsed, false)
+        let _ = rt.sometimes("bg_active", bg_active)
+        let _ = rt.sometimes("bg_blocked_without_menubar", !show_mb && keep_bg && !parsed.keep_running_on_close)
+
+        let norm_mb = normalize_large_file_mb(raw_cfg.large_file_min_mb)
+        let expected_keep = show_mb && keep_bg
+        let threshold_valid = parsed.large_file_min_mb == norm_mb
+            && large_file_threshold_bytes(parsed) == norm_mb * 1_000_000
+        let reachable_invariant = !parsed.keep_running_on_close || parsed.show_menu_bar
+
+        parsed.theme_style == raw_cfg.theme_style
+            && parsed.dark_mode == raw_cfg.dark_mode
+            && parsed.dry_run_default == raw_cfg.dry_run_default
+            && parsed.show_menu_bar == show_mb
+            && parsed.show_menu_bar_stats == raw_cfg.show_menu_bar_stats
+            && parsed.keep_running_on_close == expected_keep
+            && parsed.auto_scan_on_launch == raw_cfg.auto_scan_on_launch
+            && threshold_valid
+            && reachable_invariant
+    }
+    rt.assert_all()
 }

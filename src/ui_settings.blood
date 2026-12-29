@@ -1,0 +1,492 @@
+/// Settings View: macOS menu bar status item, Launch at Login, macOS permissions, safety defaults, and appearance.
+namespace blood_clean
+
+pub fn draw_settings(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    v.col("set_root", ui.Box { w: .Fill, h: .Fill, gap: 0.0f32 }) { mut v =>
+        // Header bar
+        v.col("set_hdr", ui.Box {
+            w: .Fill,
+            gap: SP_3,
+            pad: ui.Insets { left: SP_6, top: SP_4, right: SP_6, bottom: SP_3 },
+        }) { mut v =>
+            v.row("top", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.col("titles", ui.Box { w: .Hug, gap: SP_1 }) { mut v =>
+                    let h = st_title(mut v, p, FS_LG)
+                    let sub = st_muted(mut v, p, FS_SM)
+                    v.text_box("h", "Settings", .Hug, .Hug, h)
+                    v.text_box(
+                        "sub",
+                        "Menu bar status item, login startup, macOS permissions, and scanning defaults",
+                        .Hug,
+                        .Hug,
+                        sub,
+                    )
+                }
+                v.row("acts", ui.Box { w: .Hug, gap: SP_2, align: .Center }) { mut v =>
+                    draw_button(mut v, "refresh", p, "Refresh Status", .Secondary, .Neutral, Msg.RefreshPermissions)
+                    draw_button(mut v, "relaunch", p, "Relaunch App", .Secondary, .Neutral, Msg.RelaunchApp)
+                }
+            }
+        }
+        draw_h_rule(mut v, "set_hr", p)
+
+        // Grouped macOS System Settings scroll body
+        let sc = st_scroll(mut v)
+        v.scroll("set_body", ui.Box { w: .Fill, h: .Fill, style: sc }) { mut v =>
+            v.col("set_col", ui.Box { w: .Fill, gap: SP_6, pad: ui.Insets.all(SP_6) }) { mut v =>
+                // Section 1: Menu bar and startup
+                draw_settings_section(mut v, p, "sec_startup", "Menu bar and startup") { mut v =>
+                    draw_setting_toggle_row(
+                        mut v,
+                        p,
+                        "row_menubar",
+                        "Show in macOS menu bar",
+                        "Add a Blood Clean icon to the top menu bar for storage stats and quick scans.",
+                        s.config.show_menu_bar,
+                        Msg.ToggleShowMenuBar,
+                    )
+                    draw_h_rule_subtle(mut v, "r_mb_1", p)
+
+                    draw_setting_toggle_row(
+                        mut v,
+                        p,
+                        "row_menubar_stats",
+                        "Show free storage in menu bar",
+                        if s.config.show_menu_bar {
+                            "Display available Macintosh HD space beside the menu bar icon."
+                        } else {
+                            "Turn on the menu bar icon above to show live free space."
+                        },
+                        s.config.show_menu_bar && s.config.show_menu_bar_stats,
+                        Msg.ToggleMenuBarStats,
+                    )
+                    draw_h_rule_subtle(mut v, "r_mb_2", p)
+
+                    draw_setting_toggle_row(
+                        mut v,
+                        p,
+                        "row_keep_bg",
+                        "Keep running in menu bar on window close",
+                        "Hide the main window instead of quitting when closed. Use Cmd+Q or the menu bar menu to quit.",
+                        s.config.keep_running_on_close,
+                        Msg.ToggleKeepRunningOnClose,
+                    )
+                    draw_h_rule_subtle(mut v, "r_mb_3", p)
+
+                    draw_login_item_row(s, p, mut v)
+                }
+
+                // Section 2: macOS permissions
+                draw_settings_section(mut v, p, "sec_perms", "macOS access permissions") { mut v =>
+                    draw_fda_permission_row(s, p, mut v)
+                    draw_h_rule_subtle(mut v, "r_pm_1", p)
+
+                    draw_permission_row(
+                        mut v,
+                        p,
+                        PermissionRowSpec {
+                            key: "perm_files",
+                            symbol: if s.full_disk_access { "checkmark.circle.fill" } else { "circle.dashed" },
+                            sym_tint: if s.full_disk_access { p.ok } else { p.ink_muted },
+                            title: "Files & Folders",
+                            badge: if s.full_disk_access { "Via Full Disk Access" } else { "Prompted on scan" },
+                            badge_tint: if s.full_disk_access { p.ok } else { p.ink_secondary },
+                            detail: "Desktop, Documents, Downloads, and removable volume access for Space Lens and My Clutter.",
+                            cta: "Open Settings",
+                            cta_variant: .Secondary,
+                            pane: .FilesAndFolders,
+                        },
+                    )
+                    draw_h_rule_subtle(mut v, "r_pm_2", p)
+
+                    draw_permission_row(
+                        mut v,
+                        p,
+                        PermissionRowSpec {
+                            key: "perm_apps",
+                            symbol: "gearshape.circle",
+                            sym_tint: p.ink_muted,
+                            title: "App Management",
+                            badge: "Checked on uninstall",
+                            badge_tint: p.ink_secondary,
+                            detail: "Required when moving /Applications bundles to Finder Trash. macOS does not expose live status for this toggle.",
+                            cta: "Open Settings",
+                            cta_variant: .Secondary,
+                            pane: .AppManagement,
+                        },
+                    )
+                    draw_h_rule_subtle(mut v, "r_pm_3", p)
+
+                    let (li_badge, li_tint) = login_item_badge_meta(s.login_item_status, p)
+                    let li_sym = match s.login_item_status {
+                        .Enabled => "checkmark.circle.fill"
+                        .RequiresApproval => "exclamationmark.circle.fill"
+                        .Unavailable => "exclamationmark.circle.fill"
+                        .Off => "circle.dashed"
+                    }
+                    let li_sym_tint = match s.login_item_status {
+                        .Enabled => p.ok
+                        .RequiresApproval => p.warn
+                        .Unavailable => p.warn
+                        .Off => p.ink_muted
+                    }
+                    draw_permission_row(
+                        mut v,
+                        p,
+                        PermissionRowSpec {
+                            key: "perm_login",
+                            symbol: li_sym,
+                            sym_tint: li_sym_tint,
+                            title: "Login Items & Extensions",
+                            badge: li_badge,
+                            badge_tint: li_tint,
+                            detail: "Approve Launch at Login registration and review third-party background items in macOS System Settings.",
+                            cta: "Open Settings",
+                            cta_variant: .Secondary,
+                            pane: .LoginItems,
+                        },
+                    )
+                }
+
+                // Section 3: Safety and scanning defaults
+                draw_settings_section(mut v, p, "sec_safety", "Safety and scanning") { mut v =>
+                    draw_setting_toggle_row(
+                        mut v,
+                        p,
+                        "row_dry_def",
+                        "Start in Dry Run Mode",
+                        "Open Blood Clean in preview-only mode so files remain untouched until you switch to Live Safe Trash.",
+                        s.config.dry_run_default,
+                        Msg.ToggleDryRunDefault,
+                    )
+                    draw_h_rule_subtle(mut v, "r_sf_1", p)
+
+                    draw_setting_toggle_row(
+                        mut v,
+                        p,
+                        "row_autoscan",
+                        "Run Smart Care on launch",
+                        "Automatically scan System Junk, My Clutter, Applications, and Performance when the app starts.",
+                        s.config.auto_scan_on_launch,
+                        Msg.ToggleAutoScanOnLaunch,
+                    )
+                    draw_h_rule_subtle(mut v, "r_sf_2", p)
+
+                    // Large file threshold selector
+                    let cur_mb = normalize_large_file_mb(s.config.large_file_min_mb)
+                    v.row("row_threshold", ui.Box {
+                        w: .Fill,
+                        gap: SP_4,
+                        justify: .SpaceBetween,
+                        align: .Center,
+                        pad: ui.Insets.xy(SP_3, SP_3),
+                    }) { mut v =>
+                        v.col("copy", ui.Box { w: .Fill, gap: SP_1 }) { mut v =>
+                            let t = st_heading(mut v, p, FS_BASE)
+                            let d = st_muted(mut v, p, FS_SM)
+                            v.text_box("t", "Large file threshold", .Fill, .Hug, t)
+                            v.text_box("d", "Minimum file size listed under My Clutter → Large Files.", .Fill, .Hug, d)
+                        }
+                        v.row("seg", ui.Box { w: .Hug, gap: SP_1, align: .Center }) { mut v =>
+                            let st_50 = st_tab_item(mut v, p, cur_mb == 50)
+                            let st_100 = st_tab_item(mut v, p, cur_mb == 100)
+                            let st_250 = st_tab_item(mut v, p, cur_mb == 250)
+                            let st_500 = st_tab_item(mut v, p, cur_mb == 500)
+                            v.button_box("mb_50", "50 MB", .Hug, .Hug, st_50, Msg.SetLargeFileThreshold { mb: 50 })
+                            v.button_box("mb_100", "100 MB", .Hug, .Hug, st_100, Msg.SetLargeFileThreshold { mb: 100 })
+                            v.button_box("mb_250", "250 MB", .Hug, .Hug, st_250, Msg.SetLargeFileThreshold { mb: 250 })
+                            v.button_box("mb_500", "500 MB", .Hug, .Hug, st_500, Msg.SetLargeFileThreshold { mb: 500 })
+                        }
+                    }
+                    draw_h_rule_subtle(mut v, "r_sf_3", p)
+
+                    // Space Lens cache clear row
+                    v.row("row_cache", ui.Box {
+                        w: .Fill,
+                        gap: SP_4,
+                        justify: .SpaceBetween,
+                        align: .Center,
+                        pad: ui.Insets.xy(SP_3, SP_3),
+                    }) { mut v =>
+                        v.col("copy", ui.Box { w: .Fill, gap: SP_1 }) { mut v =>
+                            let t = st_heading(mut v, p, FS_BASE)
+                            let d = st_muted(mut v, p, FS_SM)
+                            v.text_box("t", "Space Lens navigation cache", .Fill, .Hug, t)
+                            let cached_n = s.space_cache.len()
+                            v.text_box(
+                                "d",
+                                "Holding ${format_plural(cached_n, "folder snapshot", "folder snapshots")} in memory for instant back navigation.",
+                                .Fill,
+                                .Hug,
+                                d,
+                            )
+                        }
+                        draw_button(mut v, "clr_cache", p, "Clear Cache", .Secondary, .Neutral, Msg.ClearSpaceCache)
+                    }
+                }
+
+                // Section 4: Appearance
+                draw_settings_section(mut v, p, "sec_appear", "Appearance") { mut v =>
+                    v.row("row_theme_style", ui.Box {
+                        w: .Fill,
+                        gap: SP_4,
+                        justify: .SpaceBetween,
+                        align: .Center,
+                        pad: ui.Insets.xy(SP_3, SP_3),
+                    }) { mut v =>
+                        v.col("copy", ui.Box { w: .Fill, gap: SP_1 }) { mut v =>
+                            let t = st_heading(mut v, p, FS_BASE)
+                            let d = st_muted(mut v, p, FS_SM)
+                            v.text_box("t", "Theme style", .Fill, .Hug, t)
+                            v.text_box("d", "Switch between Blood Crimson and Steel Slate, or classic macOS Aqua (Cmd+Shift+T).", .Fill, .Hug, d)
+                        }
+                        v.row("seg", ui.Box { w: .Hug, gap: SP_1, align: .Center }) { mut v =>
+                            let st_bl = st_tab_item(mut v, p, s.theme_style is .Blood)
+                            let st_aq = st_tab_item(mut v, p, s.theme_style is .Aqua)
+                            v.button_box("th_blood", "Blood", .Hug, .Hug, st_bl, Msg.SetThemeStyle { style: .Blood })
+                            v.button_box("th_aqua", "macOS Aqua", .Hug, .Hug, st_aq, Msg.SetThemeStyle { style: .Aqua })
+                        }
+                    }
+                    draw_h_rule_subtle(mut v, "r_ap_1", p)
+
+                    v.row("row_polarity", ui.Box {
+                        w: .Fill,
+                        gap: SP_4,
+                        justify: .SpaceBetween,
+                        align: .Center,
+                        pad: ui.Insets.xy(SP_3, SP_3),
+                    }) { mut v =>
+                        v.col("copy", ui.Box { w: .Fill, gap: SP_1 }) { mut v =>
+                            let t = st_heading(mut v, p, FS_BASE)
+                            let d = st_muted(mut v, p, FS_SM)
+                            v.text_box("t", "Light or dark mode", .Fill, .Hug, t)
+                            v.text_box("d", "Applies immediately across all screens and saves to macOS Preferences (Cmd+Shift+D).", .Fill, .Hug, d)
+                        }
+                        v.row("seg", ui.Box { w: .Hug, gap: SP_1, align: .Center }) { mut v =>
+                            let st_lt = st_tab_item(mut v, p, !s.dark_mode)
+                            let st_dk = st_tab_item(mut v, p, s.dark_mode)
+                            v.button_box("pol_light", "Light", .Hug, .Hug, st_lt, Msg.SetDarkMode { dark: false })
+                            v.button_box("pol_dark", "Dark", .Hug, .Hug, st_dk, Msg.SetDarkMode { dark: true })
+                        }
+                    }
+                }
+
+                // Section 5: Application installation & reset
+                draw_settings_section(mut v, p, "sec_app", "Installation and defaults") { mut v =>
+                    v.row("row_bundle", ui.Box {
+                        w: .Fill,
+                        gap: SP_4,
+                        justify: .SpaceBetween,
+                        align: .Center,
+                        pad: ui.Insets.xy(SP_3, SP_3),
+                    }) { mut v =>
+                        v.col("copy", ui.Box { w: .Fill, gap: SP_1 }) { mut v =>
+                            v.row("top", ui.Box { w: .Fill, gap: SP_2, align: .Center }) { mut v =>
+                                let t = st_heading(mut v, p, FS_BASE)
+                                v.text_box("t", "Application location", .Hug, .Hug, t)
+                                if s.is_dev_instance {
+                                    draw_inline_tag(mut v, "dev_tag", p, "Dev instance", p.link)
+                                }
+                            }
+                            let d = st_muted(mut v, p, FS_SM)
+                            let loc_text = if s.app_bundle_path.is_empty() {
+                                "Running outside an app bundle with isolated Dev preferences. Install Blood Clean in /Applications to enable Launch at Login and relaunch."
+                            } else {
+                                shorten_home(s.app_bundle_path, s.home)
+                            }
+                            v.text_box("d", loc_text, .Fill, .Hug, d)
+                        }
+                        draw_button(mut v, "reset_def", p, "Reset Defaults", .Secondary, .Neutral, Msg.ResetSettings)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv struct PermissionRowSpec {
+    key: str
+    symbol: str
+    sym_tint: ui.Color
+    title: str
+    badge: str
+    badge_tint: ui.Color
+    detail: str
+    cta: str
+    cta_variant: ButtonVariant
+    pane: PrivacyPane
+}
+
+priv fn login_item_badge_meta(status: LoginItemStatus, p: Palette) -> (str, ui.Color) {
+    match status {
+        .Enabled => ("Enabled", p.ok)
+        .RequiresApproval => ("Needs approval", p.warn)
+        .Unavailable => ("Install required", p.warn)
+        .Off => ("Off", p.ink_secondary)
+    }
+}
+
+priv fn draw_settings_section(
+    mut v: ui.View<Msg>,
+    p: Palette,
+    key: str,
+    title: str,
+    body: |mut ui.View<Msg>| -> (),
+) {
+    v.col(key, ui.Box { w: .Fill, gap: SP_2 }) { mut v =>
+        let h_st = st_heading(mut v, p, FS_MD)
+        v.text_box("hdr", title, .Hug, .Hug, h_st)
+
+        let card_st = st_panel(mut v, p)
+        v.col("card", ui.Box { w: .Fill, gap: 0.0f32, pad: ui.Insets.all(SP_1), style: card_st }) { mut v =>
+            body(mut v)
+        }
+    }
+}
+
+priv fn draw_setting_toggle_row(
+    mut v: ui.View<Msg>,
+    p: Palette,
+    key: str,
+    title: str,
+    detail: str,
+    on: bool,
+    move msg: Msg,
+) {
+    let row_st = v.style(ui.Style {
+        hover_bg: .Some(p.hover),
+        pressed_bg: .Some(p.selected),
+        radius: RAD_MD,
+        corners: .Rounded,
+        pad: ui.Insets.xy(SP_3, SP_3),
+    })
+    v.row(key, ui.Box { w: .Fill, gap: SP_4, justify: .SpaceBetween, align: .Center, style: row_st }) { mut v =>
+        v.on_click(move msg)
+        v.col("copy", ui.Box { w: .Fill, gap: SP_1 }) { mut v =>
+            let t = st_heading(mut v, p, FS_BASE)
+            let d = st_muted(mut v, p, FS_SM)
+            v.text_box("t", title, .Fill, .Hug, t)
+            v.text_box("d", detail, .Fill, .Hug, d)
+        }
+        draw_capsule_switch(mut v, "sw", p, on)
+    }
+}
+
+priv fn draw_login_item_row(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let (badge_lbl, badge_tint) = login_item_badge_meta(s.login_item_status, p)
+    let is_on = s.login_item_status == .Enabled || s.login_item_status == .RequiresApproval
+    let detail = match s.login_item_status {
+        .Enabled => "Blood Clean opens automatically after your Mac starts or restarts."
+        .RequiresApproval => "Registered with macOS. Approve Blood Clean under System Settings → Login Items & Extensions."
+        .Unavailable => "Install Blood Clean in /Applications to register Launch at Login with macOS."
+        .Off => "Start Blood Clean automatically whenever you sign in to your Mac."
+    }
+
+    let row_st = v.style(ui.Style {
+        hover_bg: .Some(p.hover),
+        pressed_bg: .Some(p.selected),
+        radius: RAD_MD,
+        corners: .Rounded,
+        pad: ui.Insets.xy(SP_3, SP_3),
+    })
+    v.row("row_login_item", ui.Box { w: .Fill, gap: SP_4, justify: .SpaceBetween, align: .Center, style: row_st }) { mut v =>
+        v.on_click(Msg.ToggleLaunchAtLogin)
+        v.col("copy", ui.Box { w: .Fill, gap: SP_1 }) { mut v =>
+            v.row("top", ui.Box { w: .Fill, gap: SP_2, align: .Center }) { mut v =>
+                let t = st_heading(mut v, p, FS_BASE)
+                v.text_box("t", "Launch at login", .Hug, .Hug, t)
+                draw_inline_tag(mut v, "st_tag", p, badge_lbl, badge_tint)
+            }
+            let d = st_muted(mut v, p, FS_SM)
+            v.text_box("d", detail, .Fill, .Hug, d)
+        }
+        draw_capsule_switch(mut v, "sw", p, is_on)
+    }
+}
+
+priv fn draw_fda_permission_row(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let sym = if s.full_disk_access { "checkmark.circle.fill" } else { "exclamationmark.circle.fill" }
+    let tint = if s.full_disk_access { p.ok } else { p.warn }
+    let badge = if s.full_disk_access { "Active" } else { "Not granted" }
+    v.row("perm_fda", ui.Box {
+        w: .Fill,
+        gap: SP_3,
+        justify: .SpaceBetween,
+        align: .Center,
+        pad: ui.Insets.xy(SP_3, SP_3),
+    }) { mut v =>
+        draw_sf_symbol(mut v, "ic", sym, 20.0f32, 16.0f32, tint)
+        v.col("copy", ui.Box { w: .Fill, gap: SP_1 }) { mut v =>
+            v.row("top", ui.Box { w: .Fill, gap: SP_2, align: .Center }) { mut v =>
+                let t = st_heading(mut v, p, FS_BASE)
+                v.text_box("t", "Full Disk Access", .Hug, .Hug, t)
+                draw_inline_tag(mut v, "st_tag", p, badge, tint)
+            }
+            let d = st_muted(mut v, p, FS_SM)
+            v.text_box(
+                "d",
+                "Inspect app containers, Safari and Mail caches, and Trash. Opens System Settings with a draggable Blood Clean icon.",
+                .Fill,
+                .Hug,
+                d,
+            )
+        }
+        v.row("acts", ui.Box { w: .Hug, gap: SP_2, align: .Center }) { mut v =>
+            if s.full_disk_access {
+                draw_button(mut v, "guide_btn", p, "Open Guide", .Ghost, .Neutral, Msg.OpenFdaAssistant)
+                draw_button(mut v, "open_btn", p, "Open Settings", .Secondary, .Neutral, Msg.OpenPrivacyPane { pane: .FullDiskAccess })
+            } else {
+                draw_button(mut v, "guide_btn", p, "Grant Access…", .Primary, .Neutral, Msg.OpenFdaAssistant)
+            }
+        }
+    }
+}
+
+priv fn draw_permission_row(mut v: ui.View<Msg>, p: Palette, spec: PermissionRowSpec) {
+    v.row(spec.key, ui.Box {
+        w: .Fill,
+        gap: SP_3,
+        justify: .SpaceBetween,
+        align: .Center,
+        pad: ui.Insets.xy(SP_3, SP_3),
+    }) { mut v =>
+        draw_sf_symbol(mut v, "ic", spec.symbol, 20.0f32, 16.0f32, spec.sym_tint)
+        v.col("copy", ui.Box { w: .Fill, gap: SP_1 }) { mut v =>
+            v.row("top", ui.Box { w: .Fill, gap: SP_2, align: .Center }) { mut v =>
+                let t = st_heading(mut v, p, FS_BASE)
+                v.text_box("t", spec.title, .Hug, .Hug, t)
+                draw_inline_tag(mut v, "st_tag", p, spec.badge, spec.badge_tint)
+            }
+            let d = st_muted(mut v, p, FS_SM)
+            v.text_box("d", spec.detail, .Fill, .Hug, d)
+        }
+        draw_button(mut v, "open_btn", p, spec.cta, spec.cta_variant, .Neutral, Msg.OpenPrivacyPane { pane: spec.pane })
+    }
+}
+
+priv fn draw_capsule_switch(mut v: ui.View<Msg>, key: str, p: Palette, on: bool) {
+    let track_st = v.style(ui.Style {
+        bg: .Some(if on { p.accent } else { p.toggle_off }),
+        radius: 10.0f32,
+        corners: .Capsule,
+        pad: ui.Insets.all(2.0f32),
+        animate: true,
+        transition: .Curve(motion.SWIFT.enter),
+    })
+    let knob_st = v.style(ui.Style {
+        bg: .Some(p.ink_on_accent),
+        radius: 8.0f32,
+        corners: .Circle,
+        animate: true,
+        transition: .Curve(motion.SWIFT.enter),
+    })
+    v.row(key, ui.Box {
+        w: .Fixed { pt: 36.0f32 },
+        h: .Fixed { pt: 20.0f32 },
+        justify: if on { .End } else { .Start },
+        align: .Center,
+        style: track_st,
+    }) { mut v =>
+        v.rect("kn", ui.Box { w: .Fixed { pt: 16.0f32 }, h: .Fixed { pt: 16.0f32 }, style: knob_st })
+    }
+}

@@ -266,7 +266,7 @@ pub fn draw_smart_care(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                             detail: if s.has_clutter_scan {
                                 "${s.clutter.duplicate_groups.len()} duplicate groups · ${s.clutter.large_files.len()} large files · ${s.clutter.installers.len()} installers"
                             } else {
-                                "Exact duplicate files, large files >= 50 MB, and forgotten Downloads installers"
+                                "Exact duplicate files, large files >= ${normalize_large_file_mb(s.config.large_file_min_mb)} MB, and forgotten Downloads installers"
                             },
                             metric: if s.has_clutter_scan {
                                 format_bytes(s.clutter.selected_bytes())

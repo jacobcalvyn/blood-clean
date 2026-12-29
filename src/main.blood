@@ -31,18 +31,28 @@ priv fn maint_thread_loop(
 }
 
 priv fn shell_spec(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    let bg_mode = is_background_menu_bar_active(s.config, s.demo_mode)
     let win_spec = ui.app.WindowSpec {
         kind: .Standard {
             initial_size: ui.Size.new(1220.0f32, 780.0f32),
             min: .Some(ui.Size.new(980.0f32, 640.0f32)),
             toolbar: .Unified { sidebar_w: 232.0f32 },
-            close: .Close,
+            close: if bg_mode { .Ask } else { .Close },
+            visible: s.window_visible,
         },
         theme: ui_theme_of(s.dark_mode),
         motion: .Full,
     }
-    sh.window_with(ui.app.MAIN, "Blood Clean", win_spec)
+    let win_title = if s.is_dev_instance { "Blood Clean (Dev)" } else { "Blood Clean" }
+    sh.window_with(ui.app.MAIN, win_title, win_spec)
+    if bg_mode {
+        sh.on_close(Msg.MainWindowClosed)
+        sh.on_quit(Msg.QuitApp)
+    }
     sh.every("telemetry", std.time.millis(1500), Msg.TickTelemetry)
+    if (s.config.show_menu_bar || s.fda_guide_open) && !s.demo_mode && s.persist_config {
+        sh.every("menubar_poll", std.time.millis(200), Msg.PollMenuBar)
+    }
     if s.is_scanning || s.is_running_maint {
         sh.every("scan_poll", std.time.millis(75), Msg.PollScan)
     }
@@ -69,6 +79,7 @@ pub fn draw_app_scene(s: AppState, mut v: ui.View<Msg>) {
             v.key(.Char { ch: '4' }, cmd_mod, Msg.SelectTab { tab: .MyClutter })
             v.key(.Char { ch: '5' }, cmd_mod, Msg.SelectTab { tab: .Applications })
             v.key(.Char { ch: '6' }, cmd_mod, Msg.SelectTab { tab: .Performance })
+            v.key(.Char { ch: ',' }, cmd_mod, Msg.SelectTab { tab: .Settings })
             v.key(.Char { ch: 'd' }, cmd_shift_mod, Msg.ToggleTheme)
             v.key(.Char { ch: 't' }, cmd_shift_mod, Msg.ToggleThemeStyle)
             let refresh_msg = match s.tab {
@@ -78,6 +89,7 @@ pub fn draw_app_scene(s: AppState, mut v: ui.View<Msg>) {
                 .MyClutter => Msg.StartClutterScan
                 .Applications => Msg.StartAppsScan
                 .Performance => Msg.RefreshPerformance
+                .Settings => Msg.RefreshPermissions
             }
             v.key(.Char { ch: 'r' }, cmd_mod, refresh_msg)
             if s.is_scanning {
@@ -114,6 +126,7 @@ pub fn draw_app_scene(s: AppState, mut v: ui.View<Msg>) {
                     .MyClutter => draw_clutter(s, p, mut v)
                     .Applications => draw_applications(s, p, mut v)
                     .Performance => draw_performance(s, p, mut v)
+                    .Settings => draw_settings(s, p, mut v)
                 }
             }
         }
@@ -808,6 +821,12 @@ priv fn drain_mailbox(
     }
 }
 
+priv fn persist_if_enabled(s: AppState) needs { MacUiSys } {
+    if s.persist_config && !s.demo_mode {
+        save_app_config(s.config)
+    }
+}
+
 /// Core Elm-style state reducer separated from `Runner` so headless `FakeShell` tests drive production logic.
 pub fn handle_ui_msg(
     mut s: AppState,
@@ -815,7 +834,15 @@ pub fn handle_ui_msg(
     mailbox: std.sync.Shared<std.sync.Mutex<WorkerMailbox>>,
 ) needs { std.sys.Fs, MacSys, MacUiSys, ui.desktop.Host } {
     match move msg {
-        .SelectTab { tab } => { s.tab = tab }
+        .SelectTab { tab } => {
+            s.tab = tab
+            if tab == .Settings && !s.demo_mode {
+                s.full_disk_access = has_full_disk_access()
+                if s.persist_config {
+                    s.login_item_status = get_login_item_status()
+                }
+            }
+        }
         .ToggleDryRun => {
             s.dry_run = !s.dry_run
             s.banner_is_error = false
@@ -824,26 +851,48 @@ pub fn handle_ui_msg(
             } else {
                 "Safe Trash enabled. Confirmed items move to Finder Trash."
             }
+            sync_menu_bar_from_state(s)
         }
         .ToggleTheme => {
             s.dark_mode = !s.dark_mode
+            s.config.dark_mode = s.dark_mode
+            persist_if_enabled(s)
         }
         .ToggleThemeStyle => {
             s.theme_style = if s.theme_style is .Blood { .Aqua } else { .Blood }
+            s.config.theme_style = s.theme_style
+            persist_if_enabled(s)
         }
         .OpenFullDiskAccess => {
-            let _ = open_full_disk_access_settings()
+            s.fda_guide_open = true
+            if s.persist_config && !s.demo_mode {
+                let _ = open_fda_assistant(s.dark_mode)
+            }
             s.banner_is_error = false
-            s.banner_text = "Opened System Settings → Privacy & Security → Full Disk Access."
+            s.banner_text = "Opened Full Disk Access and the drag-and-drop guide. Drag Blood Clean into the list, then relaunch."
         }
         .RefreshPermissions => {
-            s.full_disk_access = has_full_disk_access()
+            let now_fda = has_full_disk_access()
+            if now_fda != s.full_disk_access {
+                s.full_disk_access = now_fda
+                s.invalidate_space_cache()
+            }
+            if s.persist_config && !s.demo_mode {
+                s.login_item_status = get_login_item_status()
+                s.app_bundle_path = get_app_bundle_path()
+            }
+            s.banner_is_error = false
+            s.banner_text = if s.full_disk_access {
+                "Permissions refreshed. Full Disk Access is active."
+            } else {
+                "Permissions refreshed. Full Disk Access is not granted yet."
+            }
         }
         .TickTelemetry => {
             if s.demo_mode { return }
             s.perf.metrics = get_system_metrics()
             s.perf.disk = get_disk_stats("/")
-            if s.tab == .Performance || s.tab == .SmartCare {
+            if s.window_visible && (s.tab == .Performance || s.tab == .SmartCare) {
                 s.perf.processes = list_top_processes(28u32)
             }
             let now_fda = has_full_disk_access()
@@ -851,12 +900,20 @@ pub fn handle_ui_msg(
                 s.full_disk_access = now_fda
                 s.invalidate_space_cache()
             }
+            if s.persist_config && (s.tab == .Settings || s.fda_guide_open) {
+                s.login_item_status = get_login_item_status()
+            }
+            if s.persist_config && s.fda_guide_open {
+                s.fda_guide_open = is_fda_assistant_open()
+            }
+            sync_menu_bar_from_state(s)
         }
         .PollScan => {
             drain_mailbox(mut s, mailbox)
         }
         .StartSmartCare => {
-            queue_scan(mut s, .SmartCare, "Starting Smart Care scan…")
+            let min_b = large_file_threshold_bytes(s.config)
+            queue_scan(mut s, .SmartCare { large_min_bytes: min_b }, "Starting Smart Care scan…")
         }
         .StartJunkScan => {
             queue_scan(mut s, .SystemJunk, "Scanning caches, logs, and developer files…")
@@ -895,7 +952,8 @@ pub fn handle_ui_msg(
             open_or_scan_space_dir(mut s, move parent)
         }
         .StartClutterScan => {
-            queue_scan(mut s, .MyClutter, "Scanning duplicates, large files, and installers…")
+            let min_b = large_file_threshold_bytes(s.config)
+            queue_scan(mut s, .MyClutter { large_min_bytes: min_b }, "Scanning duplicates, large files, and installers…")
         }
         .StartAppsScan => {
             queue_scan(mut s, .Applications, "Scanning installed apps and ~/Library leftovers…")
@@ -1093,6 +1151,194 @@ pub fn handle_ui_msg(
             s.banner_text = ""
             s.banner_is_error = false
         }
+        .ToggleShowMenuBar => {
+            s.config.show_menu_bar = !s.config.show_menu_bar
+            if !s.config.show_menu_bar {
+                s.config.keep_running_on_close = false
+                s.window_visible = true
+            }
+            persist_if_enabled(s)
+            sync_menu_bar_from_state(s)
+            s.banner_is_error = false
+            s.banner_text = if s.config.show_menu_bar {
+                "Menu bar status item enabled."
+            } else {
+                "Menu bar status item hidden."
+            }
+        }
+        .ToggleMenuBarStats => {
+            s.config.show_menu_bar_stats = !s.config.show_menu_bar_stats
+            persist_if_enabled(s)
+            sync_menu_bar_from_state(s)
+        }
+        .ToggleKeepRunningOnClose => {
+            s.config.keep_running_on_close = !s.config.keep_running_on_close
+            if s.config.keep_running_on_close && !s.config.show_menu_bar {
+                s.config.show_menu_bar = true
+            }
+            persist_if_enabled(s)
+            sync_menu_bar_from_state(s)
+            s.banner_is_error = false
+            s.banner_text = if s.config.keep_running_on_close {
+                "Closing the window will keep Blood Clean running in the menu bar."
+            } else {
+                "Closing the window will quit Blood Clean."
+            }
+        }
+        .ToggleAutoScanOnLaunch => {
+            s.config.auto_scan_on_launch = !s.config.auto_scan_on_launch
+            persist_if_enabled(s)
+        }
+        .ToggleDryRunDefault => {
+            s.config.dry_run_default = !s.config.dry_run_default
+            persist_if_enabled(s)
+        }
+        .ToggleLaunchAtLogin => {
+            if !s.persist_config || s.demo_mode {
+                s.login_item_status = if s.login_item_status == .Enabled { .Off } else { .Enabled }
+                return
+            }
+            let want_enable = !(s.login_item_status == .Enabled || s.login_item_status == .RequiresApproval)
+            let (ok, next_status, err) = set_login_item(want_enable)
+            s.login_item_status = next_status
+            if ok {
+                s.banner_is_error = false
+                s.banner_text = match next_status {
+                    .Enabled => "Launch at Login enabled. Blood Clean will start automatically with macOS."
+                    .RequiresApproval => "Launch at Login registered. Approve Blood Clean in System Settings → Login Items & Extensions."
+                    .Off => "Launch at Login disabled."
+                    .Unavailable => "Install Blood Clean in /Applications to enable Launch at Login."
+                }
+            } else {
+                s.banner_is_error = true
+                s.banner_text = if err.is_empty() {
+                    "Could not update Launch at Login. Open Login Items & Extensions in System Settings."
+                } else {
+                    err
+                }
+            }
+        }
+        .SetLargeFileThreshold { mb } => {
+            s.config.large_file_min_mb = normalize_large_file_mb(mb)
+            persist_if_enabled(s)
+        }
+        .SetThemeStyle { style } => {
+            s.theme_style = style
+            s.config.theme_style = style
+            persist_if_enabled(s)
+        }
+        .SetDarkMode { dark } => {
+            s.dark_mode = dark
+            s.config.dark_mode = dark
+            persist_if_enabled(s)
+        }
+        .OpenPrivacyPane { pane } => {
+            if s.persist_config && !s.demo_mode {
+                let _ = open_privacy_pane(pane)
+            }
+            let name = match pane {
+                .FullDiskAccess => "Full Disk Access"
+                .FilesAndFolders => "Files & Folders"
+                .AppManagement => "App Management"
+                .LoginItems => "Login Items & Extensions"
+            }
+            s.banner_is_error = false
+            s.banner_text = "Opened System Settings → $name."
+        }
+        .OpenFdaAssistant => {
+            s.fda_guide_open = true
+            if s.persist_config && !s.demo_mode {
+                let _ = open_fda_assistant(s.dark_mode)
+            }
+            s.banner_is_error = false
+            s.banner_text = "Opened Full Disk Access and the drag-and-drop guide. Drag Blood Clean into the list, then relaunch."
+        }
+        .ClearSpaceCache => {
+            let count = s.space_cache.len()
+            s.invalidate_space_cache()
+            s.banner_is_error = false
+            s.banner_text = "Cleared ${format_plural(count, "cached folder", "cached folders")} from Space Lens memory."
+        }
+        .ResetSettings => {
+            let defaults = AppConfig {}
+            s.config = defaults
+            s.theme_style = defaults.theme_style
+            s.dark_mode = defaults.dark_mode
+            s.dry_run = defaults.dry_run_default
+            s.window_visible = true
+            if s.persist_config && !s.demo_mode {
+                let _ = reset_prefs_raw()
+                sync_menu_bar_from_state(s)
+            }
+            s.banner_is_error = false
+            s.banner_text = "Settings reset to defaults (Blood Light, Dry Run Mode, 50 MB threshold)."
+        }
+        .RelaunchApp => {
+            if !s.persist_config || s.demo_mode {
+                s.banner_is_error = false
+                s.banner_text = "Relaunch is disabled in preview mode."
+                return
+            }
+            let out = relaunch_app()
+            if out.ok {
+                s.quit_requested = true
+            } else {
+                s.banner_is_error = true
+                s.banner_text = out.error
+            }
+        }
+        .PollMenuBar => {
+            if !s.persist_config || s.demo_mode { return }
+            if s.fda_guide_open {
+                s.fda_guide_open = is_fda_assistant_open()
+            }
+            match poll_menu_bar_action() {
+                .None => ()
+                .OpenWindow => {
+                    s.window_visible = true
+                    activate_app()
+                }
+                .RunSmartCare => {
+                    s.window_visible = true
+                    s.tab = .SmartCare
+                    activate_app()
+                    let min_b = large_file_threshold_bytes(s.config)
+                    queue_scan(mut s, .SmartCare { large_min_bytes: min_b }, "Starting Smart Care scan…")
+                }
+                .OpenSettings => {
+                    s.window_visible = true
+                    s.tab = .Settings
+                    s.full_disk_access = has_full_disk_access()
+                    s.login_item_status = get_login_item_status()
+                    activate_app()
+                }
+                .RestartApp => {
+                    let out = relaunch_app()
+                    if out.ok {
+                        s.quit_requested = true
+                    } else {
+                        s.window_visible = true
+                        s.tab = .Settings
+                        s.banner_is_error = true
+                        s.banner_text = out.error
+                        activate_app()
+                    }
+                }
+                .QuitApp => {
+                    s.quit_requested = true
+                }
+            }
+        }
+        .MainWindowClosed => {
+            if is_background_menu_bar_active(s.config, s.demo_mode) {
+                s.window_visible = false
+            } else {
+                s.quit_requested = true
+            }
+        }
+        .QuitApp => {
+            s.quit_requested = true
+        }
     }
 }
 
@@ -1105,10 +1351,12 @@ pub fn main() -> u8 {
         let init_perf = sample_live_performance(home, true)
 
         let start_tab: NavTab = .SmartCare
-        let auto_scan = false
+        let auto_scan_cli = false
         let demo_mode = false
-        let start_dark = false
-        let start_style: ThemeStyle = .Blood
+        let dev_cli = false
+        let is_headless = false
+        let dark_cli: Option<bool> = .None
+        let style_cli: Option<ThemeStyle> = .None
         let cli_args = std.os.args()
         for a in cli_args {
             if a == "--tab=cleanup" {
@@ -1121,18 +1369,42 @@ pub fn main() -> u8 {
                 start_tab = .Applications
             } else if a == "--tab=perf" {
                 start_tab = .Performance
+            } else if a == "--tab=settings" {
+                start_tab = .Settings
             } else if a == "--autoscan" {
-                auto_scan = true
+                auto_scan_cli = true
             } else if a == "--demo" {
                 demo_mode = true
+            } else if a == "--dev" {
+                dev_cli = true
+            } else if a == "--headless-render" {
+                is_headless = true
             } else if a == "--dark" {
-                start_dark = true
+                dark_cli = .Some(true)
+            } else if a == "--light" {
+                dark_cli = .Some(false)
             } else if a == "--theme=aqua" {
-                start_style = .Aqua
+                style_cli = .Some(.Aqua)
             } else if a == "--theme=blood" {
-                start_style = .Blood
+                style_cli = .Some(.Blood)
             }
         }
+
+        let live_mode = !demo_mode && !is_headless
+        let loaded_cfg = if live_mode { load_saved_config() } else { AppConfig {} }
+        let start_style = match style_cli {
+            .Some(st) => st
+            .None => loaded_cfg.theme_style
+        }
+        let start_dark = match dark_cli {
+            .Some(dk) => dk
+            .None => loaded_cfg.dark_mode
+        }
+        loaded_cfg.theme_style = start_style
+        loaded_cfg.dark_mode = start_dark
+        let bundle_path = if live_mode { get_app_bundle_path() } else { "" }
+        let dev_mode = dev_cli || (live_mode && is_dev_instance())
+        let login_status = if live_mode { get_login_item_status() } else { LoginItemStatus.Off }
 
         let state = if demo_mode {
             make_demo_state(start_style, start_dark, start_tab)
@@ -1141,8 +1413,14 @@ pub fn main() -> u8 {
                 home: home.clone(),
                 macos_info,
                 full_disk_access: fda,
+                dry_run: loaded_cfg.dry_run_default,
                 theme_style: start_style,
                 dark_mode: start_dark,
+                config: loaded_cfg,
+                persist_config: live_mode,
+                login_item_status: login_status,
+                app_bundle_path: bundle_path,
+                is_dev_instance: dev_mode,
                 tab: start_tab,
                 perf: move init_perf,
                 space: SpaceLensSnapshot { root_path: home.clone() },
@@ -1159,11 +1437,12 @@ pub fn main() -> u8 {
         defer std.sync.Channel.release(move maint_jobs)
 
         // Optional synchronous startup scan when invoked with `--autoscan` (e.g., CLI snapshot checks).
-        if auto_scan && !demo_mode {
+        if auto_scan_cli && !demo_mode {
+            let min_b = large_file_threshold_bytes(state.config)
             match start_tab {
                 .SmartCare => {
                     state.junk = scan_system_junk(home, fda, active_gen, 0u64)
-                    state.clutter = scan_my_clutter(home, fda, active_gen, 0u64)
+                    state.clutter = scan_my_clutter(home, fda, active_gen, 0u64, min_b)
                     state.apps = scan_applications(home, fda, active_gen, 0u64)
                     state.has_junk_scan = true
                     state.has_clutter_scan = true
@@ -1180,7 +1459,7 @@ pub fn main() -> u8 {
                     state.has_space_scan = true
                 }
                 .MyClutter => {
-                    state.clutter = scan_my_clutter(home, fda, active_gen, 0u64)
+                    state.clutter = scan_my_clutter(home, fda, active_gen, 0u64, min_b)
                     state.has_clutter_scan = true
                 }
                 .Applications => {
@@ -1188,7 +1467,11 @@ pub fn main() -> u8 {
                     state.has_apps_scan = true
                 }
                 .Performance => ()
+                .Settings => ()
             }
+        } else if live_mode && state.config.auto_scan_on_launch {
+            let min_b = large_file_threshold_bytes(state.config)
+            queue_scan(mut state, .SmartCare { large_min_bytes: min_b }, "Running automatic startup Smart Care scan…")
         }
 
         scope {
@@ -1201,15 +1484,36 @@ pub fn main() -> u8 {
 
             let runner = ui.app.Runner.open<ui.app.Main, Msg>()
             defer runner.close()
+            if live_mode {
+                ensure_app_icon()
+                sync_menu_bar_from_state(state)
+            }
+            runner.set_quit_policy(if is_background_menu_bar_active(state.config, state.demo_mode) {
+                .Explicit
+            } else {
+                .LastWindowClosed
+            })
 
             while runner.next(
                 mut state,
                 shell_spec,
                 draw_app,
-                { mut s, move msg, mut _cmds =>
+                { mut s, move msg, mut cmds =>
                     handle_ui_msg(mut s, move msg, mailbox)
+                    if s.quit_requested {
+                        cmds.quit()
+                    }
                 },
             ) {
+                runner.set_quit_policy(if is_background_menu_bar_active(state.config, state.demo_mode) {
+                    .Explicit
+                } else {
+                    .LastWindowClosed
+                })
+                if state.quit_requested {
+                    runner.request_quit()
+                    break
+                }
                 // Dispatch cancellation by advancing the generation counter past the running job.
                 if state.cancel_requested {
                     state.scan_gen += 1
@@ -1267,6 +1571,9 @@ pub fn main() -> u8 {
                 drain_mailbox(mut state, mailbox)
             }
 
+            if live_mode {
+                shutdown_ui_helpers()
+            }
             state.scan_gen += 1
             let stop_gen = state.scan_gen
             store_scan_gen(active_gen, stop_gen)

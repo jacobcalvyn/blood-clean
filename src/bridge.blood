@@ -88,6 +88,38 @@ pub struct TrashOutcome {
     pub error: str = ""
 }
 
+@derive(Copy, Eq)
+pub enum PrivacyPane {
+    FullDiskAccess
+    FilesAndFolders
+    AppManagement
+    LoginItems
+}
+
+@derive(Copy, Eq)
+pub enum LoginItemStatus {
+    Off
+    Enabled
+    RequiresApproval
+    Unavailable
+}
+
+@derive(Copy, Eq)
+pub struct MenuBarOpts {
+    pub enabled: bool = false
+    pub show_stats: bool = true
+}
+
+@derive(Copy, Eq)
+pub enum MenuBarAction {
+    None
+    OpenWindow
+    RunSmartCare
+    OpenSettings
+    RestartApp
+    QuitApp
+}
+
 /// Thread-safe POSIX, Mach, IOKit, and Foundation queries safe to invoke on background worker threads.
 pub shareable extern service MacSys {
     @target(os: "macos")
@@ -167,7 +199,55 @@ pub extern service MacUiSys {
     fn remove_trash_entry(path: [u8], mut err_buf: [u8], mut err_len: u64) -> i32 = "bc_remove_trash_entry"
 
     @target(os: "macos")
-    fn open_full_disk_access_settings() -> i32 = "bc_open_full_disk_access_settings"
+    fn open_privacy_pane(pane_id: u32) -> i32 = "bc_open_privacy_pane"
+
+    @target(os: "macos")
+    fn get_app_bundle_path(mut out: [u8]) -> i32 = "bc_get_app_bundle_path"
+
+    @target(os: "macos")
+    fn is_dev_instance() -> i32 = "bc_is_dev_instance"
+
+    @target(os: "macos")
+    fn get_login_item_status() -> i32 = "bc_get_login_item_status"
+
+    @target(os: "macos")
+    fn set_login_item(enable: i32, mut err_buf: [u8], mut err_len: u64) -> i32 = "bc_set_login_item"
+
+    @target(os: "macos")
+    fn relaunch_app(mut err_buf: [u8], mut err_len: u64) -> i32 = "bc_relaunch_app"
+
+    @target(os: "macos")
+    fn activate_app() = "bc_activate_app"
+
+    @target(os: "macos")
+    fn load_prefs(mut out: [u8]) -> i32 = "bc_load_prefs"
+
+    @target(os: "macos")
+    fn save_prefs(data: [u8]) -> i32 = "bc_save_prefs"
+
+    @target(os: "macos")
+    fn reset_prefs() -> i32 = "bc_reset_prefs"
+
+    @target(os: "macos")
+    fn menubar_set_enabled(enabled: i32, show_stats: i32) -> i32 = "bc_menubar_set_enabled"
+
+    @target(os: "macos")
+    fn menubar_update(title: [u8], disk: [u8], perf: [u8], dry_run: i32) -> i32 = "bc_menubar_update"
+
+    @target(os: "macos")
+    fn menubar_poll_action() -> i32 = "bc_menubar_poll_action"
+
+    @target(os: "macos")
+    fn open_fda_assistant(dark_mode: i32) -> i32 = "bc_open_fda_assistant"
+
+    @target(os: "macos")
+    fn is_fda_assistant_open() -> i32 = "bc_is_fda_assistant_open"
+
+    @target(os: "macos")
+    fn shutdown_ui_helpers() = "bc_shutdown_ui_helpers"
+
+    @target(os: "macos")
+    fn ensure_app_icon() -> i32 = "bc_ensure_app_icon"
 }
 
 priv fn clamp_c_len(n: i32, cap: u64) -> u64 {
@@ -200,8 +280,131 @@ pub fn has_full_disk_access() -> bool needs { MacSys } {
     MacSys.check_full_disk_access() != 0
 }
 
-pub fn open_full_disk_access_settings() -> bool needs { MacUiSys } {
-    MacUiSys.open_full_disk_access_settings() == 0
+pub fn open_privacy_pane(pane: PrivacyPane) -> bool needs { MacUiSys } {
+    let id = match pane {
+        .FullDiskAccess => 0u32
+        .FilesAndFolders => 1u32
+        .AppManagement => 2u32
+        .LoginItems => 3u32
+    }
+    MacUiSys.open_privacy_pane(id) == 0
+}
+
+pub fn get_app_bundle_path() -> str needs { MacUiSys } {
+    let buf: Vec<u8> = Vec.filled(1024, 0u8)
+    let n = MacUiSys.get_app_bundle_path(mut buf)
+    let len = clamp_c_len(n, buf.len())
+    if len == 0 { return "" }
+    std.text.from_utf8_lossy(buf.view_of()[0..len])
+}
+
+pub fn is_dev_instance() -> bool needs { MacUiSys } {
+    MacUiSys.is_dev_instance() != 0
+}
+
+pub fn login_item_status_from_code(code: i32) -> LoginItemStatus {
+    if code == 1 {
+        .Enabled
+    } else if code == 2 {
+        .RequiresApproval
+    } else if code == 3 {
+        .Unavailable
+    } else {
+        .Off
+    }
+}
+
+pub fn get_login_item_status() -> LoginItemStatus needs { MacUiSys } {
+    login_item_status_from_code(MacUiSys.get_login_item_status())
+}
+
+pub fn set_login_item(enable: bool) -> (bool, LoginItemStatus, str) needs { MacUiSys } {
+    let err_buf: Vec<u8> = Vec.filled(512, 0u8)
+    let err_len: u64 = 0
+    let rc = MacUiSys.set_login_item(if enable { 1 } else { 0 }, mut err_buf, mut err_len)
+    if rc >= 0 {
+        (true, login_item_status_from_code(rc), "")
+    } else {
+        let bound = if err_len > err_buf.len() { err_buf.len() } else { err_len }
+        let msg = std.text.from_utf8_lossy(err_buf.view_of()[0..bound])
+        let st = if rc == -2 { LoginItemStatus.Unavailable } else { get_login_item_status() }
+        (false, st, msg)
+    }
+}
+
+pub fn relaunch_app() -> TrashOutcome needs { MacUiSys } {
+    let err_buf: Vec<u8> = Vec.filled(512, 0u8)
+    let err_len: u64 = 0
+    let rc = MacUiSys.relaunch_app(mut err_buf, mut err_len)
+    if rc == 0 {
+        TrashOutcome { ok: true, error: "" }
+    } else {
+        let bound = if err_len > err_buf.len() { err_buf.len() } else { err_len }
+        let msg = std.text.from_utf8_lossy(err_buf.view_of()[0..bound])
+        TrashOutcome { ok: false, error: msg }
+    }
+}
+
+pub fn activate_app() needs { MacUiSys } {
+    MacUiSys.activate_app()
+}
+
+pub fn load_prefs_raw() -> str needs { MacUiSys } {
+    let buf: Vec<u8> = Vec.filled(4096, 0u8)
+    let n = MacUiSys.load_prefs(mut buf)
+    let len = clamp_c_len(n, buf.len())
+    if len == 0 { return "" }
+    std.text.from_utf8_lossy(buf.view_of()[0..len])
+}
+
+pub fn save_prefs_raw(payload: str) -> bool needs { MacUiSys } {
+    if payload.is_empty() { return false }
+    MacUiSys.save_prefs(payload) == 0
+}
+
+pub fn reset_prefs_raw() -> bool needs { MacUiSys } {
+    MacUiSys.reset_prefs() == 0
+}
+
+pub fn set_menu_bar_opts(opts: MenuBarOpts) needs { MacUiSys } {
+    let _ = MacUiSys.menubar_set_enabled(if opts.enabled { 1 } else { 0 }, if opts.show_stats { 1 } else { 0 })
+}
+
+pub fn update_menu_bar(title: str, disk_line: str, perf_line: str, dry_run: bool) needs { MacUiSys } {
+    let _ = MacUiSys.menubar_update(title, disk_line, perf_line, if dry_run { 1 } else { 0 })
+}
+
+pub fn poll_menu_bar_action() -> MenuBarAction needs { MacUiSys } {
+    let code = MacUiSys.menubar_poll_action()
+    if code == 1 {
+        .OpenWindow
+    } else if code == 2 {
+        .RunSmartCare
+    } else if code == 3 {
+        .OpenSettings
+    } else if code == 4 {
+        .RestartApp
+    } else if code == 5 {
+        .QuitApp
+    } else {
+        .None
+    }
+}
+
+pub fn open_fda_assistant(dark_mode: bool) -> bool needs { MacUiSys } {
+    MacUiSys.open_fda_assistant(if dark_mode { 1 } else { 0 }) == 0
+}
+
+pub fn is_fda_assistant_open() -> bool needs { MacUiSys } {
+    MacUiSys.is_fda_assistant_open() != 0
+}
+
+pub fn shutdown_ui_helpers() needs { MacUiSys } {
+    MacUiSys.shutdown_ui_helpers()
+}
+
+pub fn ensure_app_icon() needs { MacUiSys } {
+    let _ = MacUiSys.ensure_app_icon()
 }
 
 pub fn get_disk_stats(mount_path: str) -> DiskStats needs { MacSys } {

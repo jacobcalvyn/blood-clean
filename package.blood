@@ -16,7 +16,7 @@ Package {
         macos: Link {
             c_sources: ["native/macos_bridge.m"]
             c_flags: ["-fobjc-arc", "-Wall", "-Wextra"]
-            frameworks: ["AppKit", "Foundation", "IOKit"]
+            frameworks: ["AppKit", "Foundation", "IOKit", "ServiceManagement"]
         }
     }
     toolchain: "0.0.26"

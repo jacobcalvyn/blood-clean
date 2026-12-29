@@ -9,6 +9,7 @@ pub enum NavTab {
     MyClutter
     Applications
     Performance
+    Settings
 }
 
 @derive(Copy, Eq)
@@ -100,6 +101,25 @@ pub enum Msg {
     CancelConfirm
     ExecuteConfirm
     DismissBanner
+
+    // Settings, Menu Bar & Startup
+    ToggleShowMenuBar
+    ToggleMenuBarStats
+    ToggleKeepRunningOnClose
+    ToggleAutoScanOnLaunch
+    ToggleDryRunDefault
+    ToggleLaunchAtLogin
+    SetLargeFileThreshold { mb: u64 }
+    SetThemeStyle { style: ThemeStyle }
+    SetDarkMode { dark: bool }
+    OpenPrivacyPane { pane: PrivacyPane }
+    OpenFdaAssistant
+    ClearSpaceCache
+    ResetSettings
+    RelaunchApp
+    PollMenuBar
+    MainWindowClosed
+    QuitApp
 }
 
 pub struct AppState {
@@ -110,6 +130,14 @@ pub struct AppState {
     pub demo_mode: bool = false
     pub theme_style: ThemeStyle = .Blood
     pub dark_mode: bool = false
+    pub config: AppConfig = AppConfig {}
+    pub persist_config: bool = false
+    pub login_item_status: LoginItemStatus = .Off
+    pub app_bundle_path: str = ""
+    pub is_dev_instance: bool = false
+    pub window_visible: bool = true
+    pub fda_guide_open: bool = false
+    pub quit_requested: bool = false
 
     pub tab: NavTab = .SmartCare
     pub clutter_tab: ClutterSubTab = .Duplicates
@@ -168,6 +196,7 @@ pub fn NavTab.title(t: NavTab) -> str {
         .MyClutter => "My Clutter"
         .Applications => "Applications"
         .Performance => "Performance"
+        .Settings => "Settings"
     }
 }
 

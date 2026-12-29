@@ -1,6 +1,6 @@
 # Contributing to Blood Clean
 
-Contributions from both human developers and AI coding agents are welcome. Blood Clean is an open-source showcase of native macOS desktop engineering in **Blood (`v0.0.26`)**.
+Contributions from both human developers and AI coding agents are welcome. Blood Clean is an open-source native macOS desktop utility written in **Blood (`v0.0.26`)**.
 
 Read [AGENTS.md](AGENTS.md) before making changes. It documents the architecture, safety invariants, UI design rules, and microcopy standards enforced across the repository.
 
@@ -37,10 +37,17 @@ blood test --engine vm --tag verify
 blood test --engine vm --fuzz 100 -k "taped fuzz"
 ```
 
-To run the app locally in release mode:
+To run the app locally from source without touching an installed `/Applications/Blood Clean.app` (uses isolated `dev.bloodclean.app.dev` preferences and the `Blood Clean (Dev)` window title):
 
 ```sh
 blood run --release
+```
+
+To build an isolated dev `.app` bundle at `dist/Blood Clean Dev.app` (runs side by side with `/Applications/Blood Clean.app`):
+
+```sh
+make bundle-dev
+open "dist/Blood Clean Dev.app"
 ```
 
 To build a local `.app` bundle at `dist/Blood Clean.app`:
@@ -50,9 +57,18 @@ To build a local `.app` bundle at `dist/Blood Clean.app`:
 open "dist/Blood Clean.app"
 ```
 
-You can override the bundle identifier or signing identity locally without editing tracked files:
+To install directly into `/Applications` (or `~/Applications` with `--user`) and uninstall cleanly:
 
 ```sh
+./scripts/install_app.sh --open
+./scripts/install_app.sh --user
+./scripts/install_app.sh --uninstall
+```
+
+You can override the bundle identifier or signing identity locally without editing tracked files (`Developer ID Application:` identities automatically enable Hardened Runtime and secure timestamps):
+
+```sh
+BLOOD_CLEAN_SIGN_ID="Developer ID Application: Your Name (TEAMID)" ./scripts/install_app.sh
 BLOOD_CLEAN_BUNDLE_ID="com.yourname.bloodclean" BLOOD_CLEAN_SIGN_ID="-" ./scripts/bundle_app.sh
 ```
 

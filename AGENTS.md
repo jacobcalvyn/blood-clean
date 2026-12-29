@@ -22,6 +22,7 @@ When modifying `native/macos_bridge.m` or UI files, also run `./scripts/bundle_a
 ## Repository Layout
 
 - `package.blood` / `package.lock`: Pinned `toolchain: "0.0.26"`, runtime deps (`ui`, `ui.app`, `ui.desktop`, `ui.tokens`, `binfmt`, `motion`), FFI link rules, and test-only `verify` dep.
+- `assets/AppIcon.icns` / `scripts/generate_icon.swift` / `scripts/bundle_app.sh` / `scripts/install_app.sh` / `Makefile`: Native macOS squircle `.icns` asset, reproducible CoreGraphics/SwiftUI icon generator, `.app` bundler (auto-detecting local `Apple Development`, `Developer ID Application` with Hardened Runtime, or ad-hoc `-` signing), and `/Applications` / `~/Applications` installer/uninstaller.
 - `native/macos_bridge.m`: Thin Objective-C/C macOS bridge (`getattrlistbulk` APFS batch tree scanner, `lstat`, Mach/IOKit telemetry, `libproc` processes, Finder Trash, `realpath`-verified `~/.Trash` entry removal).
 - `src/bridge.blood`: Typed FFI bindings separating thread-safe `shareable extern service MacSys` from main-thread `extern service MacUiSys`.
 - `src/safety.blood`: Case-insensitive APFS path denylist, NUL/traversal checks, symlink parent resolution, and audited Trash wrappers.

@@ -6,6 +6,7 @@
 #import <Foundation/Foundation.h>
 #import <IOKit/ps/IOPowerSources.h>
 #import <IOKit/ps/IOPSKeys.h>
+#import <ServiceManagement/ServiceManagement.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -422,12 +423,998 @@ int32_t bc_check_full_disk_access(void) {
     }
 }
 
-int32_t bc_open_full_disk_access_settings(void) {
+int32_t bc_open_privacy_pane(uint32_t pane_id) {
     @autoreleasepool {
-        NSURL *url = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"];
+        NSString *urlStr = @"x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
+        switch (pane_id) {
+            case 0:
+                urlStr = @"x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
+                break;
+            case 1:
+                urlStr = @"x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders";
+                break;
+            case 2:
+                urlStr = @"x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles";
+                break;
+            case 3:
+                urlStr = @"x-apple.systempreferences:com.apple.LoginItems-Settings.extension";
+                break;
+            default:
+                return -1;
+        }
+        NSURL *url = [NSURL URLWithString:urlStr];
         if (!url) return -1;
         BOOL ok = [[NSWorkspace sharedWorkspace] openURL:url];
         return ok ? 0 : -1;
+    }
+}
+
+int32_t bc_get_app_bundle_path(uint8_t *out_buf, size_t out_cap) {
+    @autoreleasepool {
+        NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
+        if (!bundlePath || ![bundlePath hasSuffix:@".app"]) {
+            return 0;
+        }
+        return (int32_t)bc_copy_cstr([bundlePath UTF8String], out_buf, out_cap);
+    }
+}
+
+// Returns: 0 = Off (not registered), 1 = Enabled, 2 = Requires Approval, 3 = Unavailable (not inside .app bundle)
+int32_t bc_get_login_item_status(void) {
+    @autoreleasepool {
+        NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
+        if (!bundlePath || ![bundlePath hasSuffix:@".app"]) {
+            return 3;
+        }
+        if (@available(macOS 13.0, *)) {
+            SMAppServiceStatus st = [[SMAppService mainAppService] status];
+            switch (st) {
+                case SMAppServiceStatusEnabled:
+                    return 1;
+                case SMAppServiceStatusRequiresApproval:
+                    return 2;
+                case SMAppServiceStatusNotRegistered:
+                case SMAppServiceStatusNotFound:
+                default:
+                    return 0;
+            }
+        }
+        return 3;
+    }
+}
+
+int32_t bc_set_login_item(
+    int32_t enable,
+    uint8_t *err_buf,
+    size_t err_cap,
+    uint64_t *out_err_len
+) {
+    if (out_err_len) *out_err_len = 0;
+    @autoreleasepool {
+        NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
+        if (!bundlePath || ![bundlePath hasSuffix:@".app"]) {
+            size_t n = bc_copy_cstr("Install Blood Clean in /Applications to enable Launch at Login.", err_buf, err_cap);
+            if (out_err_len) *out_err_len = n;
+            return -2;
+        }
+        if (@available(macOS 13.0, *)) {
+            SMAppService *svc = [SMAppService mainAppService];
+            NSError *err = nil;
+            BOOL ok = enable
+                ? [svc registerAndReturnError:&err]
+                : [svc unregisterAndReturnError:&err];
+            if (!ok) {
+                const char *msg = err ? [[err localizedDescription] UTF8String] : "Could not update Launch at Login setting.";
+                size_t n = bc_copy_cstr(msg, err_buf, err_cap);
+                if (out_err_len) *out_err_len = n;
+                return -1;
+            }
+            return bc_get_login_item_status();
+        }
+        size_t n = bc_copy_cstr("Launch at Login requires macOS 13 or newer.", err_buf, err_cap);
+        if (out_err_len) *out_err_len = n;
+        return -1;
+    }
+}
+
+int32_t bc_relaunch_app(
+    uint8_t *err_buf,
+    size_t err_cap,
+    uint64_t *out_err_len
+) {
+    if (out_err_len) *out_err_len = 0;
+    @autoreleasepool {
+        NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
+        if (!bundlePath || ![bundlePath hasSuffix:@".app"]) {
+            size_t n = bc_copy_cstr("Relaunch requires running Blood Clean.app from /Applications.", err_buf, err_cap);
+            if (out_err_len) *out_err_len = n;
+            return -1;
+        }
+        NSTask *task = [[NSTask alloc] init];
+        task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/open"];
+        task.arguments = @[@"-n", bundlePath];
+        NSError *err = nil;
+        if (![task launchAndReturnError:&err]) {
+            const char *msg = err ? [[err localizedDescription] UTF8String] : "Could not launch a fresh Blood Clean instance.";
+            size_t n = bc_copy_cstr(msg, err_buf, err_cap);
+            if (out_err_len) *out_err_len = n;
+            return -1;
+        }
+        [task waitUntilExit];
+        if (task.terminationStatus != 0) {
+            size_t n = bc_copy_cstr("macOS LaunchServices could not reopen Blood Clean.app.", err_buf, err_cap);
+            if (out_err_len) *out_err_len = n;
+            return -1;
+        }
+        return 0;
+    }
+}
+
+void bc_activate_app(void) {
+    @autoreleasepool {
+        if (@available(macOS 14.0, *)) {
+            [[NSApplication sharedApplication] activate];
+        } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            [[NSApplication sharedApplication] activateIgnoringOtherApps:YES];
+#pragma clang diagnostic pop
+        }
+    }
+}
+
+static BOOL bc_is_dev_bundle_or_unbundled(void) {
+    NSBundle *mb = [NSBundle mainBundle];
+    NSString *bp = [mb bundlePath];
+    if (!bp || ![bp hasSuffix:@".app"]) {
+        return YES;
+    }
+    NSString *bid = [mb bundleIdentifier];
+    if (bid && [bid hasSuffix:@".dev"]) {
+        return YES;
+    }
+    return NO;
+}
+
+int32_t bc_is_dev_instance(void) {
+    @autoreleasepool {
+        return bc_is_dev_bundle_or_unbundled() ? 1 : 0;
+    }
+}
+
+static NSUserDefaults *bc_active_defaults(void) {
+    NSString *bp = [[NSBundle mainBundle] bundlePath];
+    if (!bp || ![bp hasSuffix:@".app"]) {
+        // Keep unbundled `blood run` preferences isolated from installed /Applications/Blood Clean.app.
+        NSUserDefaults *devDefs = [[NSUserDefaults alloc] initWithSuiteName:@"dev.bloodclean.app.dev"];
+        if (devDefs) return devDefs;
+    }
+    return [NSUserDefaults standardUserDefaults];
+}
+
+// Persistent preferences backed by standard macOS NSUserDefaults (isolated in Dev mode).
+static NSArray<NSString *> *bc_pref_keys(void) {
+    return @[
+        @"bc_theme_style",
+        @"bc_dark_mode",
+        @"bc_dry_run_default",
+        @"bc_show_menu_bar",
+        @"bc_show_menu_bar_stats",
+        @"bc_keep_running_on_close",
+        @"bc_auto_scan_on_launch",
+        @"bc_large_file_min_mb",
+    ];
+}
+
+int32_t bc_load_prefs(uint8_t *out_buf, size_t out_cap) {
+    if (!out_buf || out_cap == 0) return 0;
+    @autoreleasepool {
+        NSUserDefaults *defs = bc_active_defaults();
+        NSMutableString *acc = [NSMutableString string];
+        for (NSString *key in bc_pref_keys()) {
+            id val = [defs objectForKey:key];
+            if (!val) continue;
+            NSString *strVal = [val isKindOfClass:[NSString class]]
+                ? (NSString *)val
+                : [val description];
+            if (strVal) {
+                [acc appendFormat:@"%@=%@\n", key, strVal];
+            }
+        }
+        return (int32_t)bc_copy_cstr([acc UTF8String], out_buf, out_cap);
+    }
+}
+
+int32_t bc_save_prefs(const uint8_t *data_ptr, size_t data_len) {
+    if (!data_ptr || data_len == 0 || bc_has_nul(data_ptr, data_len)) return -1;
+    @autoreleasepool {
+        NSString *raw = bc_nsstring(data_ptr, data_len);
+        if (!raw || [raw length] == 0) return -1;
+        NSUserDefaults *defs = bc_active_defaults();
+        NSSet<NSString *> *allowed = [NSSet setWithArray:bc_pref_keys()];
+        NSArray<NSString *> *lines = [raw componentsSeparatedByString:@"\n"];
+        for (NSString *line in lines) {
+            NSRange eq = [line rangeOfString:@"="];
+            if (eq.location == NSNotFound || eq.location == 0) continue;
+            NSString *k = [line substringToIndex:eq.location];
+            NSString *v = [line substringFromIndex:eq.location + 1];
+            if ([allowed containsObject:k]) {
+                [defs setObject:v forKey:k];
+            }
+        }
+        [defs synchronize];
+        return 0;
+    }
+}
+
+int32_t bc_reset_prefs(void) {
+    @autoreleasepool {
+        NSUserDefaults *defs = bc_active_defaults();
+        for (NSString *key in bc_pref_keys()) {
+            [defs removeObjectForKey:key];
+        }
+        [defs synchronize];
+        return 0;
+    }
+}
+
+// Native macOS Menu Bar Status Item (NSStatusItem) without touching NSApp.delegate.
+static _Atomic int32_t g_bc_menubar_action = 0;
+
+@interface BcMenuBarController : NSObject
+@property (nonatomic, strong) NSStatusItem *statusItem;
+@property (nonatomic, strong) NSMenuItem *modeItem;
+@property (nonatomic, strong) NSMenuItem *diskItem;
+@property (nonatomic, strong) NSMenuItem *perfItem;
+@property (nonatomic, assign) BOOL showStats;
+@end
+
+@implementation BcMenuBarController
+- (void)onOpen:(id)sender {
+    (void)sender;
+    atomic_store_explicit(&g_bc_menubar_action, 1, memory_order_release);
+    bc_activate_app();
+}
+- (void)onSmartCare:(id)sender {
+    (void)sender;
+    atomic_store_explicit(&g_bc_menubar_action, 2, memory_order_release);
+    bc_activate_app();
+}
+- (void)onSettings:(id)sender {
+    (void)sender;
+    atomic_store_explicit(&g_bc_menubar_action, 3, memory_order_release);
+    bc_activate_app();
+}
+- (void)onRestart:(id)sender {
+    (void)sender;
+    atomic_store_explicit(&g_bc_menubar_action, 4, memory_order_release);
+}
+- (void)onQuit:(id)sender {
+    (void)sender;
+    atomic_store_explicit(&g_bc_menubar_action, 5, memory_order_release);
+}
+@end
+
+static BcMenuBarController *g_bc_menubar_ctrl = nil;
+
+int32_t bc_menubar_set_enabled(int32_t enabled, int32_t show_stats) {
+    @autoreleasepool {
+        if (!enabled) {
+            if (g_bc_menubar_ctrl && g_bc_menubar_ctrl.statusItem) {
+                [[NSStatusBar systemStatusBar] removeStatusItem:g_bc_menubar_ctrl.statusItem];
+                g_bc_menubar_ctrl.statusItem = nil;
+            }
+            return 0;
+        }
+        if (!g_bc_menubar_ctrl) {
+            g_bc_menubar_ctrl = [[BcMenuBarController alloc] init];
+        }
+        g_bc_menubar_ctrl.showStats = (show_stats != 0);
+        if (!g_bc_menubar_ctrl.statusItem) {
+            NSStatusItem *item = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
+            if (!item) return -1;
+            BOOL isDev = bc_is_dev_bundle_or_unbundled();
+            NSString *appLabel = isDev ? @"Blood Clean (Dev)" : @"Blood Clean";
+            NSStatusBarButton *btn = item.button;
+            if (btn) {
+                NSImage *sym = [NSImage imageWithSystemSymbolName:@"drop.fill" accessibilityDescription:appLabel];
+                if (sym) {
+                    [sym setTemplate:YES];
+                    btn.image = sym;
+                    btn.imagePosition = NSImageLeft;
+                }
+                btn.font = [NSFont monospacedDigitSystemFontOfSize:12.0 weight:NSFontWeightMedium];
+                btn.toolTip = appLabel;
+            }
+
+            NSMenu *menu = [[NSMenu alloc] initWithTitle:appLabel];
+            menu.autoenablesItems = NO;
+
+            NSMenuItem *modeItem = [[NSMenuItem alloc] initWithTitle:[NSString stringWithFormat:@"%@ · Dry Run", appLabel] action:nil keyEquivalent:@""];
+            modeItem.enabled = NO;
+            [menu addItem:modeItem];
+
+            NSMenuItem *diskItem = [[NSMenuItem alloc] initWithTitle:@"Macintosh HD: checking…" action:nil keyEquivalent:@""];
+            diskItem.enabled = NO;
+            [menu addItem:diskItem];
+
+            NSMenuItem *perfItem = [[NSMenuItem alloc] initWithTitle:@"Memory & CPU: checking…" action:nil keyEquivalent:@""];
+            perfItem.enabled = NO;
+            [menu addItem:perfItem];
+
+            [menu addItem:[NSMenuItem separatorItem]];
+
+            NSMenuItem *openItem = [[NSMenuItem alloc] initWithTitle:[NSString stringWithFormat:@"Open %@", appLabel] action:@selector(onOpen:) keyEquivalent:@""];
+            openItem.target = g_bc_menubar_ctrl;
+            [menu addItem:openItem];
+
+            NSMenuItem *scanItem = [[NSMenuItem alloc] initWithTitle:@"Run Smart Care Scan" action:@selector(onSmartCare:) keyEquivalent:@""];
+            scanItem.target = g_bc_menubar_ctrl;
+            [menu addItem:scanItem];
+
+            NSMenuItem *settingsItem = [[NSMenuItem alloc] initWithTitle:@"Settings…" action:@selector(onSettings:) keyEquivalent:@""];
+            settingsItem.target = g_bc_menubar_ctrl;
+            [menu addItem:settingsItem];
+
+            [menu addItem:[NSMenuItem separatorItem]];
+
+            NSMenuItem *restartItem = [[NSMenuItem alloc] initWithTitle:[NSString stringWithFormat:@"Restart %@", appLabel] action:@selector(onRestart:) keyEquivalent:@""];
+            restartItem.target = g_bc_menubar_ctrl;
+            [menu addItem:restartItem];
+
+            NSMenuItem *quitItem = [[NSMenuItem alloc] initWithTitle:[NSString stringWithFormat:@"Quit %@", appLabel] action:@selector(onQuit:) keyEquivalent:@""];
+            quitItem.target = g_bc_menubar_ctrl;
+            [menu addItem:quitItem];
+
+            item.menu = menu;
+            g_bc_menubar_ctrl.statusItem = item;
+            g_bc_menubar_ctrl.modeItem = modeItem;
+            g_bc_menubar_ctrl.diskItem = diskItem;
+            g_bc_menubar_ctrl.perfItem = perfItem;
+        }
+        if (!g_bc_menubar_ctrl.showStats && g_bc_menubar_ctrl.statusItem.button) {
+            g_bc_menubar_ctrl.statusItem.button.title = @"";
+        }
+        return 0;
+    }
+}
+
+int32_t bc_menubar_update(
+    const uint8_t *title_ptr,
+    size_t title_len,
+    const uint8_t *disk_ptr,
+    size_t disk_len,
+    const uint8_t *perf_ptr,
+    size_t perf_len,
+    int32_t dry_run
+) {
+    @autoreleasepool {
+        if (!g_bc_menubar_ctrl || !g_bc_menubar_ctrl.statusItem) return 0;
+        NSStatusBarButton *btn = g_bc_menubar_ctrl.statusItem.button;
+        if (btn) {
+            if (g_bc_menubar_ctrl.showStats && title_ptr && title_len > 0) {
+                NSString *t = bc_nsstring(title_ptr, title_len);
+                btn.title = t ? [@" " stringByAppendingString:t] : @"";
+            } else {
+                btn.title = @"";
+            }
+        }
+        if (g_bc_menubar_ctrl.modeItem) {
+            NSString *appLabel = bc_is_dev_bundle_or_unbundled() ? @"Blood Clean (Dev)" : @"Blood Clean";
+            g_bc_menubar_ctrl.modeItem.title = dry_run
+                ? [NSString stringWithFormat:@"%@ · Dry Run Mode", appLabel]
+                : [NSString stringWithFormat:@"%@ · Live Safe Trash", appLabel];
+        }
+        if (g_bc_menubar_ctrl.diskItem && disk_ptr && disk_len > 0) {
+            NSString *d = bc_nsstring(disk_ptr, disk_len);
+            if (d) g_bc_menubar_ctrl.diskItem.title = d;
+        }
+        if (g_bc_menubar_ctrl.perfItem && perf_ptr && perf_len > 0) {
+            NSString *pf = bc_nsstring(perf_ptr, perf_len);
+            if (pf) g_bc_menubar_ctrl.perfItem.title = pf;
+        }
+        return 0;
+    }
+}
+
+int32_t bc_menubar_poll_action(void) {
+    return atomic_exchange_explicit(&g_bc_menubar_action, 0, memory_order_acq_rel);
+}
+
+// ============================================================================
+// Floating Full Disk Access Drag-and-Drop Assistant (NSPanel + NSDraggingSource)
+// ============================================================================
+
+@interface BcDraggableAppIconView : NSView <NSDraggingSource>
+@property (nonatomic, copy) NSString *bundlePath;
+@property (nonatomic, strong) NSImage *iconImage;
+@property (nonatomic, strong) NSEvent *mouseDownEvent;
+@property (nonatomic, assign) NSPoint dragStartPoint;
+@property (nonatomic, assign) BOOL didStartDrag;
+@property (nonatomic, assign) BOOL cursorPushed;
+@property (nonatomic, assign) BOOL isDraggable;
+@end
+
+@implementation BcDraggableAppIconView
+
+- (instancetype)initWithFrame:(NSRect)frameRect bundlePath:(NSString *)bundlePath icon:(NSImage *)icon {
+    self = [super initWithFrame:frameRect];
+    if (self) {
+        _bundlePath = [bundlePath copy];
+        _iconImage = icon;
+        _isDraggable = (bundlePath != nil && [bundlePath hasSuffix:@".app"]);
+        self.wantsLayer = YES;
+        self.layer.cornerRadius = 14.0;
+        self.layer.borderWidth = 1.0;
+        [self updateLayerColors];
+    }
+    return self;
+}
+
+- (void)updateLayerColors {
+    if (!self.layer) return;
+    [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
+        self.layer.backgroundColor = [[NSColor controlBackgroundColor] colorWithAlphaComponent:0.65].CGColor;
+        self.layer.borderColor = [NSColor separatorColor].CGColor;
+    }];
+}
+
+- (void)viewDidChangeEffectiveAppearance {
+    [super viewDidChangeEffectiveAppearance];
+    [self updateLayerColors];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    if (self.isDraggable) {
+        [self addCursorRect:self.bounds cursor:[NSCursor openHandCursor]];
+    }
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    [super drawRect:dirtyRect];
+    (void)dirtyRect;
+
+    NSRect b = self.bounds;
+    // Draw dashed inner hint ring when draggable so the affordance is unmistakable
+    if (self.isDraggable) {
+        NSRect inset = NSInsetRect(b, 6.0, 6.0);
+        NSBezierPath *dash = [NSBezierPath bezierPathWithRoundedRect:inset xRadius:10.0 yRadius:10.0];
+        CGFloat pattern[2] = { 5.0, 4.0 };
+        [dash setLineDash:pattern count:2 phase:0.0];
+        [dash setLineWidth:1.0];
+        [[[NSColor secondaryLabelColor] colorWithAlphaComponent:0.35] setStroke];
+        [dash stroke];
+    }
+
+    if (self.iconImage) {
+        CGFloat sz = 56.0;
+        NSRect iconRect = NSMakeRect((b.size.width - sz) * 0.5, b.size.height - sz - 14.0, sz, sz);
+        [self.iconImage drawInRect:iconRect
+                          fromRect:NSZeroRect
+                         operation:NSCompositingOperationSourceOver
+                          fraction:self.isDraggable ? 1.0 : 0.55];
+    }
+
+    NSString *title = self.isDraggable ? @"Drag Blood Clean.app" : @"Install Blood Clean.app first";
+    NSString *sub = self.isDraggable
+        ? @"Drop into System Settings, or click + and select Blood Clean"
+        : @"Install Blood Clean.app in /Applications to enable dragging";
+
+    NSMutableParagraphStyle *para = [[NSMutableParagraphStyle alloc] init];
+    para.alignment = NSTextAlignmentCenter;
+
+    NSDictionary *titleAttrs = @{
+        NSFontAttributeName: [NSFont systemFontOfSize:13.0 weight:NSFontWeightSemibold],
+        NSForegroundColorAttributeName: [NSColor labelColor],
+        NSParagraphStyleAttributeName: para,
+    };
+    NSDictionary *subAttrs = @{
+        NSFontAttributeName: [NSFont systemFontOfSize:11.0 weight:NSFontWeightRegular],
+        NSForegroundColorAttributeName: [NSColor secondaryLabelColor],
+        NSParagraphStyleAttributeName: para,
+    };
+
+    [title drawInRect:NSMakeRect(12.0, 25.0, b.size.width - 24.0, 17.0) withAttributes:titleAttrs];
+    [sub drawInRect:NSMakeRect(12.0, 9.0, b.size.width - 24.0, 14.0) withAttributes:subAttrs];
+}
+
+- (BOOL)acceptsFirstMouse:(NSEvent *)event {
+    (void)event;
+    return YES;
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    self.mouseDownEvent = event;
+    self.dragStartPoint = [self convertPoint:event.locationInWindow fromView:nil];
+    self.didStartDrag = NO;
+    if (self.isDraggable && !self.cursorPushed) {
+        [[NSCursor closedHandCursor] push];
+        self.cursorPushed = YES;
+    }
+}
+
+- (void)mouseUp:(NSEvent *)event {
+    (void)event;
+    if (self.cursorPushed) {
+        [NSCursor pop];
+        self.cursorPushed = NO;
+    }
+    self.mouseDownEvent = nil;
+    self.didStartDrag = NO;
+}
+
+- (void)mouseDragged:(NSEvent *)event {
+    if (!self.isDraggable || self.didStartDrag || !self.bundlePath) return;
+    NSPoint cur = [self convertPoint:event.locationInWindow fromView:nil];
+    CGFloat dx = cur.x - self.dragStartPoint.x;
+    CGFloat dy = cur.y - self.dragStartPoint.y;
+    if ((dx * dx + dy * dy) < 9.0) return;
+
+    self.didStartDrag = YES;
+    if (self.cursorPushed) {
+        [NSCursor pop];
+        self.cursorPushed = NO;
+    }
+
+    NSURL *bundleURL = [NSURL fileURLWithPath:self.bundlePath isDirectory:YES];
+    if (!bundleURL) return;
+
+    NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:bundleURL];
+    NSImage *dragImg = self.iconImage ? [self.iconImage copy] : [[NSWorkspace sharedWorkspace] iconForFile:self.bundlePath];
+    dragImg.size = NSMakeSize(64.0, 64.0);
+    NSRect dragFrame = NSMakeRect(cur.x - 32.0, cur.y - 32.0, 64.0, 64.0);
+    [item setDraggingFrame:dragFrame contents:dragImg];
+
+    NSEvent *startEvent = self.mouseDownEvent ? self.mouseDownEvent : event;
+    self.mouseDownEvent = nil;
+    [self beginDraggingSessionWithItems:@[item] event:startEvent source:self];
+}
+
+- (NSDragOperation)draggingSession:(NSDraggingSession *)session
+    sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
+    (void)session;
+    if (context == NSDraggingContextOutsideApplication) {
+        return NSDragOperationCopy | NSDragOperationLink | NSDragOperationGeneric;
+    }
+    return NSDragOperationNone;
+}
+
+@end
+
+@interface BcPermCardView : NSView
+@end
+
+@implementation BcPermCardView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    self = [super initWithFrame:frameRect];
+    if (self) {
+        self.wantsLayer = YES;
+        self.layer.cornerRadius = 10.0;
+        self.layer.borderWidth = 1.0;
+        [self updateCardColors];
+    }
+    return self;
+}
+
+- (void)updateCardColors {
+    if (!self.layer) return;
+    [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
+        self.layer.backgroundColor = [[NSColor controlBackgroundColor] colorWithAlphaComponent:0.55].CGColor;
+        self.layer.borderColor = [NSColor separatorColor].CGColor;
+    }];
+}
+
+- (void)viewDidChangeEffectiveAppearance {
+    [super viewDidChangeEffectiveAppearance];
+    [self updateCardColors];
+}
+
+@end
+
+@interface BcFdaAssistantController : NSObject <NSWindowDelegate>
+@property (nonatomic, strong) NSPanel *panel;
+@property (nonatomic, strong) NSTextField *summaryLabel;
+@property (nonatomic, strong) NSImageView *fdaIconView;
+@property (nonatomic, strong) NSTextField *fdaSubLabel;
+@property (nonatomic, strong) NSImageView *filesIconView;
+@property (nonatomic, strong) NSTextField *filesSubLabel;
+@property (nonatomic, strong) NSImageView *appsIconView;
+@property (nonatomic, strong) NSTextField *appsSubLabel;
+@property (nonatomic, strong) NSImageView *loginIconView;
+@property (nonatomic, strong) NSTextField *loginSubLabel;
+@property (nonatomic, strong) NSButton *relaunchButton;
+@property (nonatomic, strong) NSButton *revealButton;
+@property (nonatomic, strong) NSTimer *pollTimer;
+@property (nonatomic, copy) NSString *bundlePath;
+@end
+
+static _Atomic int32_t g_bc_fda_guide_open = 0;
+
+@implementation BcFdaAssistantController
+
+- (NSImage *)symbolImageNamed:(NSString *)name tint:(NSColor *)tint {
+    NSImage *img = [NSImage imageWithSystemSymbolName:name accessibilityDescription:name];
+    if (!img) return nil;
+    NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:16.0 weight:NSFontWeightMedium];
+    NSImageSymbolConfiguration *col = [NSImageSymbolConfiguration configurationWithHierarchicalColor:tint];
+    img = [img imageWithSymbolConfiguration:[cfg configurationByApplyingConfiguration:col]];
+    return img;
+}
+
+- (void)showWithDarkMode:(BOOL)darkMode {
+    NSString *bp = [[NSBundle mainBundle] bundlePath];
+    self.bundlePath = (bp && [bp hasSuffix:@".app"]) ? bp : @"";
+
+    if (!self.panel) {
+        [self buildPanel];
+    }
+
+    NSAppearanceName appName = darkMode ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua;
+    self.panel.appearance = [NSAppearance appearanceNamed:appName];
+    [self refreshStatus];
+
+    // Position neatly on the right side of the active screen beside System Settings
+    NSScreen *screen = [NSScreen mainScreen];
+    if (screen) {
+        NSRect vf = screen.visibleFrame;
+        NSSize ps = self.panel.frame.size;
+        CGFloat x = vf.origin.x + vf.size.width - ps.width - 40.0;
+        CGFloat y = vf.origin.y + (vf.size.height - ps.height) * 0.54;
+        if (x < vf.origin.x + 20.0) x = vf.origin.x + 20.0;
+        [self.panel setFrameOrigin:NSMakePoint(x, y)];
+    }
+
+    atomic_store_explicit(&g_bc_fda_guide_open, 1, memory_order_release);
+    [self.panel orderFrontRegardless];
+    __weak NSPanel *weakPanel = self.panel;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(280 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        [weakPanel orderFrontRegardless];
+    });
+
+    if (!self.pollTimer) {
+        __weak BcFdaAssistantController *weakSelf = self;
+        self.pollTimer = [NSTimer scheduledTimerWithTimeInterval:1.2
+                                                         repeats:YES
+                                                           block:^(NSTimer *timer) {
+            BcFdaAssistantController *strongSelf = weakSelf;
+            if (!strongSelf) {
+                [timer invalidate];
+                return;
+            }
+            [strongSelf refreshStatus];
+        }];
+    }
+}
+
+- (void)addPermissionRowTo:(NSView *)card
+                         y:(CGFloat)y
+                     title:(NSString *)title
+                   paneTag:(NSInteger)paneTag
+               outIconView:(NSImageView * __strong *)outIcon
+               outSubLabel:(NSTextField * __strong *)outSub {
+    CGFloat cw = card.bounds.size.width;
+    NSView *row = [[NSView alloc] initWithFrame:NSMakeRect(0.0, y, cw, 52.0)];
+
+    NSImageView *iv = [[NSImageView alloc] initWithFrame:NSMakeRect(12.0, 15.0, 22.0, 22.0)];
+    iv.imageScaling = NSImageScaleProportionallyUpOrDown;
+    [row addSubview:iv];
+
+    NSTextField *ttl = [NSTextField labelWithString:title];
+    ttl.frame = NSMakeRect(42.0, 27.0, 232.0, 17.0);
+    ttl.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightSemibold];
+    ttl.textColor = [NSColor labelColor];
+    ttl.lineBreakMode = NSLineBreakByTruncatingTail;
+    [row addSubview:ttl];
+
+    NSTextField *sub = [NSTextField labelWithString:@"Checking…"];
+    sub.frame = NSMakeRect(42.0, 9.0, 232.0, 15.0);
+    sub.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightMedium];
+    sub.textColor = [NSColor secondaryLabelColor];
+    sub.lineBreakMode = NSLineBreakByTruncatingTail;
+    [row addSubview:sub];
+
+    NSButton *btn = [NSButton buttonWithTitle:@"Open"
+                                       target:self
+                                       action:@selector(onOpenPane:)];
+    btn.tag = paneTag;
+    btn.bezelStyle = NSBezelStyleRounded;
+    btn.controlSize = NSControlSizeSmall;
+    btn.frame = NSMakeRect(cw - 76.0, 14.0, 64.0, 24.0);
+    [row addSubview:btn];
+
+    [card addSubview:row];
+    if (outIcon) *outIcon = iv;
+    if (outSub) *outSub = sub;
+}
+
+- (void)buildPanel {
+    CGFloat w = 396.0;
+    CGFloat h = 478.0;
+    NSRect frame = NSMakeRect(0.0, 0.0, w, h);
+    NSWindowStyleMask mask = NSWindowStyleMaskTitled
+        | NSWindowStyleMaskClosable
+        | NSWindowStyleMaskNonactivatingPanel;
+
+    NSPanel *p = [[NSPanel alloc] initWithContentRect:frame
+                                            styleMask:mask
+                                              backing:NSBackingStoreBuffered
+                                                defer:NO];
+    p.title = @"macOS Permissions Guide";
+    p.floatingPanel = YES;
+    p.level = NSFloatingWindowLevel;
+    p.hidesOnDeactivate = NO;
+    p.releasedWhenClosed = NO;
+    p.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace
+        | NSWindowCollectionBehaviorFullScreenAuxiliary;
+    p.delegate = self;
+
+    NSView *root = p.contentView;
+
+    // 1. Draggable App Icon Well
+    NSImage *icon = nil;
+    if (self.bundlePath.length > 0) {
+        icon = [[NSWorkspace sharedWorkspace] iconForFile:self.bundlePath];
+    }
+    if (!icon) {
+        icon = [[NSApplication sharedApplication] applicationIconImage];
+    }
+    BcDraggableAppIconView *dragView = [[BcDraggableAppIconView alloc]
+        initWithFrame:NSMakeRect(16.0, h - 132.0, w - 32.0, 116.0)
+           bundlePath:self.bundlePath
+                 icon:icon];
+    [root addSubview:dragView];
+
+    // 2. Checklist Header + Auto-checked Summary
+    NSTextField *hdrLbl = [NSTextField labelWithString:@"macOS Permissions"];
+    hdrLbl.frame = NSMakeRect(18.0, h - 160.0, 190.0, 18.0);
+    hdrLbl.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightSemibold];
+    hdrLbl.textColor = [NSColor secondaryLabelColor];
+    [root addSubview:hdrLbl];
+
+    NSTextField *sumLbl = [NSTextField labelWithString:@"Checking…"];
+    sumLbl.frame = NSMakeRect(w - 188.0, h - 160.0, 170.0, 18.0);
+    sumLbl.alignment = NSTextAlignmentRight;
+    sumLbl.font = [NSFont monospacedDigitSystemFontOfSize:11.5 weight:NSFontWeightSemibold];
+    sumLbl.textColor = [NSColor secondaryLabelColor];
+    [root addSubview:sumLbl];
+    self.summaryLabel = sumLbl;
+
+    // 3. Grouped 4-Permission Live Checklist Card (4 rows x 52pt = 208pt)
+    CGFloat cardH = 208.0;
+    CGFloat cardY = h - 166.0 - cardH;
+    BcPermCardView *card = [[BcPermCardView alloc] initWithFrame:NSMakeRect(16.0, cardY, w - 32.0, cardH)];
+
+    NSImageView *fdaIv = nil, *filesIv = nil, *appsIv = nil, *loginIv = nil;
+    NSTextField *fdaSub = nil, *filesSub = nil, *appsSub = nil, *loginSub = nil;
+
+    [self addPermissionRowTo:card y:156.0 title:@"Full Disk Access" paneTag:0 outIconView:&fdaIv outSubLabel:&fdaSub];
+    [self addPermissionRowTo:card y:104.0 title:@"Files & Folders" paneTag:1 outIconView:&filesIv outSubLabel:&filesSub];
+    [self addPermissionRowTo:card y:52.0 title:@"App Management" paneTag:2 outIconView:&appsIv outSubLabel:&appsSub];
+    [self addPermissionRowTo:card y:0.0 title:@"Login Items" paneTag:3 outIconView:&loginIv outSubLabel:&loginSub];
+
+    for (int i = 1; i <= 3; ++i) {
+        NSBox *rowSep = [[NSBox alloc] initWithFrame:NSMakeRect(12.0, (CGFloat)i * 52.0, card.bounds.size.width - 24.0, 1.0)];
+        rowSep.boxType = NSBoxSeparator;
+        [card addSubview:rowSep];
+    }
+
+    self.fdaIconView = fdaIv;
+    self.fdaSubLabel = fdaSub;
+    self.filesIconView = filesIv;
+    self.filesSubLabel = filesSub;
+    self.appsIconView = appsIv;
+    self.appsSubLabel = appsSub;
+    self.loginIconView = loginIv;
+    self.loginSubLabel = loginSub;
+
+    [root addSubview:card];
+
+    // 4. Concise relaunch reminder (2 lines, guaranteed room)
+    NSTextField *noteLbl = [NSTextField wrappingLabelWithString:
+        @"If macOS prompts to choose folders, pick Bypass System Protections for Full Disk Access, then relaunch."];
+    noteLbl.frame = NSMakeRect(18.0, 56.0, w - 36.0, 36.0);
+    noteLbl.alignment = NSTextAlignmentCenter;
+    noteLbl.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightRegular];
+    noteLbl.textColor = [NSColor secondaryLabelColor];
+    [root addSubview:noteLbl];
+
+    // 5. Bottom Action Bar
+    NSButton *revealBtn = [NSButton buttonWithTitle:@"Reveal in Finder"
+                                             target:self
+                                             action:@selector(onRevealInFinder:)];
+    revealBtn.frame = NSMakeRect(16.0, 16.0, 138.0, 28.0);
+    revealBtn.bezelStyle = NSBezelStyleRounded;
+    revealBtn.enabled = (self.bundlePath.length > 0);
+    [root addSubview:revealBtn];
+    self.revealButton = revealBtn;
+
+    NSButton *relaunchBtn = [NSButton buttonWithTitle:@"Relaunch Blood Clean"
+                                               target:self
+                                               action:@selector(onRelaunch:)];
+    relaunchBtn.frame = NSMakeRect(162.0, 16.0, w - 178.0, 28.0);
+    relaunchBtn.bezelStyle = NSBezelStyleRounded;
+    relaunchBtn.keyEquivalent = @"\r";
+    relaunchBtn.enabled = (self.bundlePath.length > 0);
+    [root addSubview:relaunchBtn];
+    self.relaunchButton = relaunchBtn;
+
+    self.panel = p;
+}
+
+- (void)refreshStatus {
+    BOOL hasFda = (bc_check_full_disk_access() != 0);
+    int32_t loginSt = bc_get_login_item_status();
+    int verifiedActive = 0;
+
+    // 1. Full Disk Access (silent live probe)
+    if (hasFda) {
+        verifiedActive++;
+        self.fdaIconView.image = [self symbolImageNamed:@"checkmark.circle.fill" tint:[NSColor systemGreenColor]];
+        self.fdaSubLabel.stringValue = @"Active — full disk scan unlocked";
+        self.fdaSubLabel.textColor = [NSColor systemGreenColor];
+    } else {
+        self.fdaIconView.image = [self symbolImageNamed:@"exclamationmark.circle.fill" tint:[NSColor systemOrangeColor]];
+        self.fdaSubLabel.stringValue = @"Not granted — click Open & drag icon";
+        self.fdaSubLabel.textColor = [NSColor systemOrangeColor];
+    }
+
+    // 2. Files & Folders (covered automatically when Full Disk Access is active)
+    if (hasFda) {
+        verifiedActive++;
+        self.filesIconView.image = [self symbolImageNamed:@"checkmark.circle.fill" tint:[NSColor systemGreenColor]];
+        self.filesSubLabel.stringValue = @"Active via Full Disk Access";
+        self.filesSubLabel.textColor = [NSColor systemGreenColor];
+    } else {
+        self.filesIconView.image = [self symbolImageNamed:@"circle.dashed" tint:[NSColor secondaryLabelColor]];
+        self.filesSubLabel.stringValue = @"Included once Full Disk Access is active";
+        self.filesSubLabel.textColor = [NSColor secondaryLabelColor];
+    }
+
+    // 3. App Management (no public macOS query API; verified by macOS on uninstall)
+    self.appsIconView.image = [self symbolImageNamed:@"gearshape.circle" tint:[NSColor secondaryLabelColor]];
+    self.appsSubLabel.stringValue = @"Checked on uninstall (macOS hides status)";
+    self.appsSubLabel.textColor = [NSColor secondaryLabelColor];
+
+    // 4. Login Items (live SMAppService status)
+    if (loginSt == 1) {
+        verifiedActive++;
+        self.loginIconView.image = [self symbolImageNamed:@"checkmark.circle.fill" tint:[NSColor systemGreenColor]];
+        self.loginSubLabel.stringValue = @"Enabled — starts with macOS";
+        self.loginSubLabel.textColor = [NSColor systemGreenColor];
+    } else if (loginSt == 2) {
+        self.loginIconView.image = [self symbolImageNamed:@"exclamationmark.circle.fill" tint:[NSColor systemOrangeColor]];
+        self.loginSubLabel.stringValue = @"Needs approval in Login Items";
+        self.loginSubLabel.textColor = [NSColor systemOrangeColor];
+    } else if (loginSt == 3) {
+        self.loginIconView.image = [self symbolImageNamed:@"exclamationmark.circle.fill" tint:[NSColor systemOrangeColor]];
+        self.loginSubLabel.stringValue = @"Install in /Applications first";
+        self.loginSubLabel.textColor = [NSColor systemOrangeColor];
+    } else {
+        self.loginIconView.image = [self symbolImageNamed:@"circle.dashed" tint:[NSColor secondaryLabelColor]];
+        self.loginSubLabel.stringValue = @"Optional — off";
+        self.loginSubLabel.textColor = [NSColor secondaryLabelColor];
+    }
+
+    if (hasFda) {
+        self.summaryLabel.stringValue = [NSString stringWithFormat:@"%d of 3 verifiable active", verifiedActive];
+        self.summaryLabel.textColor = [NSColor systemGreenColor];
+    } else {
+        self.summaryLabel.stringValue = @"Waiting for Full Disk Access";
+        self.summaryLabel.textColor = [NSColor systemOrangeColor];
+    }
+}
+
+- (void)onOpenPane:(NSButton *)sender {
+    uint32_t paneId = (sender.tag >= 0 && sender.tag <= 3) ? (uint32_t)sender.tag : 0u;
+    bc_open_privacy_pane(paneId);
+    __weak NSPanel *weakPanel = self.panel;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(280 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        [weakPanel orderFrontRegardless];
+    });
+}
+
+- (void)onRevealInFinder:(id)sender {
+    (void)sender;
+    if (self.bundlePath.length == 0) return;
+    NSURL *url = [NSURL fileURLWithPath:self.bundlePath];
+    if (url) {
+        [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[url]];
+    }
+}
+
+- (void)onRelaunch:(id)sender {
+    (void)sender;
+    [self.panel close];
+    atomic_store_explicit(&g_bc_menubar_action, 4, memory_order_release);
+}
+
+- (void)windowWillClose:(NSNotification *)notification {
+    (void)notification;
+    atomic_store_explicit(&g_bc_fda_guide_open, 0, memory_order_release);
+    if (self.pollTimer) {
+        [self.pollTimer invalidate];
+        self.pollTimer = nil;
+    }
+}
+
+- (void)shutdown {
+    atomic_store_explicit(&g_bc_fda_guide_open, 0, memory_order_release);
+    if (self.pollTimer) {
+        [self.pollTimer invalidate];
+        self.pollTimer = nil;
+    }
+    if (self.panel) {
+        [self.panel close];
+        self.panel = nil;
+    }
+}
+
+@end
+
+static BcFdaAssistantController *g_bc_fda_ctrl = nil;
+
+int32_t bc_open_fda_assistant(int32_t dark_mode) {
+    @autoreleasepool {
+        bc_open_privacy_pane(0);
+        if (!g_bc_fda_ctrl) {
+            g_bc_fda_ctrl = [[BcFdaAssistantController alloc] init];
+        }
+        [g_bc_fda_ctrl showWithDarkMode:(dark_mode != 0)];
+        return 0;
+    }
+}
+
+int32_t bc_is_fda_assistant_open(void) {
+    return atomic_load_explicit(&g_bc_fda_guide_open, memory_order_acquire);
+}
+
+void bc_shutdown_ui_helpers(void) {
+    @autoreleasepool {
+        if (g_bc_fda_ctrl) {
+            [g_bc_fda_ctrl shutdown];
+            g_bc_fda_ctrl = nil;
+        }
+        bc_menubar_set_enabled(0, 0);
+        g_bc_menubar_ctrl = nil;
+    }
+}
+
+int32_t bc_ensure_app_icon(void) {
+    @autoreleasepool {
+        // Inside Blood Clean.app, macOS already loads Contents/Resources/AppIcon.icns natively.
+        NSBundle *mainBundle = [NSBundle mainBundle];
+        NSString *iconFile = [mainBundle objectForInfoDictionaryKey:@"CFBundleIconFile"];
+        if (iconFile && [iconFile length] > 0) {
+            return 0;
+        }
+        // Fallback for unbundled runs (e.g. `blood run --release`): bind assets/AppIcon.icns to Dock.
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+        NSString *cwd = [fm currentDirectoryPath];
+        if (cwd) {
+            [candidates addObject:[cwd stringByAppendingPathComponent:@"assets/AppIcon.icns"]];
+        }
+        NSString *execPath = [mainBundle executablePath];
+        if (execPath) {
+            NSString *dir = [execPath stringByDeletingLastPathComponent];
+            for (int depth = 0; depth < 4 && dir && [dir length] > 1; ++depth) {
+                [candidates addObject:[dir stringByAppendingPathComponent:@"assets/AppIcon.icns"]];
+                dir = [dir stringByDeletingLastPathComponent];
+            }
+        }
+        for (NSString *path in candidates) {
+            if ([fm isReadableFileAtPath:path]) {
+                NSImage *img = [[NSImage alloc] initWithContentsOfFile:path];
+                if (img) {
+                    [[NSApplication sharedApplication] setApplicationIconImage:img];
+                    return 0;
+                }
+            }
+        }
+        return -1;
     }
 }
 

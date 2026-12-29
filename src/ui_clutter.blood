@@ -12,8 +12,9 @@ pub fn draw_clutter(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 v.col("titles", ui.Box { w: .Hug, gap: SP_1 }) { mut v =>
                     let h = st_title(mut v, p, FS_LG)
                     let sub = st_muted(mut v, p, FS_SM)
+                    let min_mb = normalize_large_file_mb(s.config.large_file_min_mb)
                     v.text_box("h", "My Clutter", .Hug, .Hug, h)
-                    v.text_box("sub", "Exact duplicate files, large files >= 50 MB, and forgotten Downloads installers", .Hug, .Hug, sub)
+                    v.text_box("sub", "Exact duplicate files, large files >= $min_mb MB, and forgotten Downloads installers", .Hug, .Hug, sub)
                 }
                 v.row("acts", ui.Box { w: .Hug, gap: SP_2, align: .Center }) { mut v =>
                     if s.is_scanning {
@@ -169,7 +170,7 @@ priv fn draw_large_files_table(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             EmptyCopy {
                 symbol: "checkmark.circle.fill",
                 title: "No oversized files found",
-                detail: "No files >= 50 MB were found across scanned user folders.",
+                detail: "No files >= ${normalize_large_file_mb(s.config.large_file_min_mb)} MB were found across scanned user folders.",
             },
         )
         return

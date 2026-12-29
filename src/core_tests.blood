@@ -331,7 +331,7 @@ test "macos native bridge returns live disk and memory metrics" {
     }
 }
 
-test "headless UI renders all 6 screens and confirm dialog without trapping" {
+test "headless UI renders all 7 screens and confirm dialog without trapping" {
     provide { ui.WindowHost } {
         let r = ui.app.Runner.open_headless<ui.app.Main, Msg>(.Scale1x)
         defer r.close()
@@ -403,6 +403,7 @@ test "headless UI renders all 6 screens and confirm dialog without trapping" {
             (.MyClutter, .Installers, .None),
             (.Applications, .Duplicates, .None),
             (.Performance, .Duplicates, .None),
+            (.Settings, .Duplicates, .None),
             (.Cleanup, .Duplicates, .CleanSelectedJunk),
         ]
 
@@ -442,7 +443,7 @@ test "headless UI renders all 6 screens and confirm dialog without trapping" {
             assert r.next(mut state, shell_spec, draw_app, { mut _s, move _m, mut _c => () })
             rendered += 1
         }
-        assert rendered == 22
+        assert rendered == 24
     }
 }
 
@@ -599,11 +600,88 @@ test "FakeShell interactions drive tabs, toggles, confirm modal, and ui.desktop.
         let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_harness)
         send_test_input(mut w, mut h, .Key { key: .Escape }, mailbox)
         assert h.state.confirm is .None
+        let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_harness)
+
+        // Switch to Settings via sidebar and exercise menu bar, startup, threshold, and reset controls
+        send_test_input(mut w, mut h, .Activate { id: sb.child("nav_group").child("nav_Settings") }, mailbox)
+        assert h.state.tab == .Settings
+        let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_harness)
+        let set_col = ui.key("app_root").child("main_split").child("content_pane").child("set_root").child("set_body").child("set_col")
+
+        // Enabling keep_running_on_close automatically enables show_menu_bar so window cannot get stranded
+        assert !h.state.config.show_menu_bar
+        assert !h.state.config.keep_running_on_close
+        send_test_input(mut w, mut h, .Activate { id: set_col.child("sec_startup").child("card").child("row_keep_bg") }, mailbox)
+        assert h.state.config.keep_running_on_close
+        assert h.state.config.show_menu_bar
+        let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_harness)
+
+        // Disabling show_menu_bar clears keep_running_on_close and restores window visibility
+        send_test_input(mut w, mut h, .Activate { id: set_col.child("sec_startup").child("card").child("row_menubar") }, mailbox)
+        assert !h.state.config.show_menu_bar
+        assert !h.state.config.keep_running_on_close
+        assert h.state.window_visible
+        let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_harness)
+
+        // Open the Full Disk Access drag-and-drop guide and a privacy pane from Settings (safe in test mode; no OS window)
+        send_test_input(mut w, mut h, .Activate { id: set_col.child("sec_perms").child("card").child("perm_fda").child("acts").child("guide_btn") }, mailbox)
+        assert h.state.fda_guide_open
+        send_test_input(mut w, mut h, .Activate { id: set_col.child("sec_perms").child("card").child("perm_files").child("open_btn") }, mailbox)
+        assert h.state.banner_text == "Opened System Settings → Files & Folders."
+        let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_harness)
+
+        // Scroll Settings down to Safety, Appearance, and Installation sections
+        send_test_input(mut w, mut h, .Wheel { x: 640.0f32, y: 420.0f32, dy: 900.0f32 }, mailbox)
+        let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_harness)
+
+        // Change large file threshold and theme, then reset defaults
+        send_test_input(mut w, mut h, .Activate { id: set_col.child("sec_safety").child("card").child("row_threshold").child("seg").child("mb_250") }, mailbox)
+        assert h.state.config.large_file_min_mb == 250
+        let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_harness)
+        send_test_input(mut w, mut h, .Activate { id: set_col.child("sec_appear").child("card").child("row_theme_style").child("seg").child("th_aqua") }, mailbox)
+        assert h.state.theme_style == .Aqua
+        let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_harness)
+        send_test_input(mut w, mut h, .Activate { id: set_col.child("sec_app").child("card").child("row_bundle").child("reset_def") }, mailbox)
+        assert h.state.theme_style == .Blood
+        assert !h.state.dark_mode
+        assert h.state.dry_run
+        assert h.state.config.large_file_min_mb == 50
     }
 }
 
+test "AppConfig serialization, parsing, clamping, and background menu bar invariant" {
+    assert normalize_large_file_mb(0) == 50
+    assert normalize_large_file_mb(49) == 50
+    assert normalize_large_file_mb(100) == 100
+    assert normalize_large_file_mb(250) == 250
+    assert normalize_large_file_mb(999) == 500
+
+    let cfg = AppConfig {
+        theme_style: .Aqua,
+        dark_mode: true,
+        dry_run_default: false,
+        show_menu_bar: true,
+        show_menu_bar_stats: false,
+        keep_running_on_close: true,
+        auto_scan_on_launch: true,
+        large_file_min_mb: 250,
+    }
+    let parsed = parse_config(serialize_config(cfg))
+    assert parsed == cfg
+    assert large_file_threshold_bytes(parsed) == 250_000_000
+    assert is_background_menu_bar_active(parsed, false)
+    assert !is_background_menu_bar_active(parsed, true)
+
+    // Corrupted or impossible states must fall back cleanly and never strand the window hidden without menu bar.
+    let bad = parse_config("bc_show_menu_bar=0\nbc_keep_running_on_close=1\nbc_large_file_min_mb=notanumber\ngarbage_line\n")
+    assert !bad.show_menu_bar
+    assert !bad.keep_running_on_close
+    assert bad.dry_run_default
+    assert bad.large_file_min_mb == 50
+}
+
 test "ui.lint_layout and ui.lint_contrast report zero critical defects across screens and themes" {
-    let tabs: Vec<NavTab> = [.SmartCare, .Cleanup, .SpaceLens, .MyClutter, .Applications, .Performance]
+    let tabs: Vec<NavTab> = [.SmartCare, .Cleanup, .SpaceLens, .MyClutter, .Applications, .Performance, .Settings]
     let dims: Vec<(f32, f32)> = [(1220.0f32, 780.0f32), (980.0f32, 640.0f32)]
     let styles: Vec<ThemeStyle> = [.Blood, .Aqua]
     let themes: Vec<bool> = [false, true]
@@ -632,6 +710,10 @@ test "ui.lint_layout and ui.lint_contrast report zero critical defects across sc
                             ok: true,
                             detail: "Completed in 42 ms.",
                         })
+                    } else if tab == .Settings {
+                        state.full_disk_access = dark
+                        state.login_item_status = if dark { .Enabled } else { .RequiresApproval }
+                        state.app_bundle_path = "/Applications/Blood Clean.app"
                     }
                     w.invalidate()
                     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_app_scene)
@@ -675,18 +757,21 @@ priv fn step_retained_zero_alloc(mut w: ui.Scene<Msg>, state: AppState, mut sh: 
 }
 
 test "retained warm UI frame allocates zero heap memory" {
-    let state = make_demo_state(.Blood, false, .SmartCare)
-    assert state.demo_mode
-    assert state.smart_care_reclaimable() > 0
-    assert state.lookup_space_cache("/Users/demo") is .Some(_)
-    let w = ui.Scene.open<Msg>(1024, 1220.0f32, 780.0f32)
-    let sh = ui.FakeShell {}
-    // Warm up two frames so caches, styles, and glyph metrics settle.
-    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_app_scene)
-    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_app_scene)
+    let tabs: Vec<NavTab> = [.SmartCare, .Settings]
+    for tab in tabs {
+        let state = make_demo_state(.Blood, false, tab)
+        assert state.demo_mode
+        assert state.smart_care_reclaimable() > 0
+        assert state.lookup_space_cache("/Users/demo") is .Some(_)
+        let w = ui.Scene.open<Msg>(1024, 1220.0f32, 780.0f32)
+        let sh = ui.FakeShell {}
+        // Warm up two frames so caches, styles, and glyph metrics settle.
+        let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_app_scene)
+        let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_app_scene)
 
-    let before = std.perf.heap_allocs()
-    step_retained_zero_alloc(mut w, state, mut sh)
-    let after = std.perf.heap_allocs()
-    assert after == before
+        let before = std.perf.heap_allocs()
+        step_retained_zero_alloc(mut w, state, mut sh)
+        let after = std.perf.heap_allocs()
+        assert after == before
+    }
 }
