@@ -48,14 +48,13 @@ pub struct WorkerMailbox {
 }
 
 /// Runs a requested scan job on a worker thread and publishes results to `mailbox`.
-/// Only clears `mailbox.active` if `pkt.gen` is still the latest active generation,
-/// and never publishes partial/truncated results when cancelled.
+/// Smart Care runs all four modules concurrently via `std.tasks` while preserving monotonic generation gating.
 pub fn execute_worker_job(
     move pkt: WorkerPacket,
     home: str,
     move mailbox: std.sync.Shared<std.sync.Mutex<WorkerMailbox>>,
     move active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
-) needs { std.sys.Fs, MacSys } {
+) needs { std.sys.Fs, MacSys, std.tasks.Tasks } {
     defer std.sync.Shared.release_mutex(move mailbox)
     defer std.sync.Shared.release(move active_gen)
     let gen = pkt.gen
@@ -65,31 +64,33 @@ pub fn execute_worker_job(
         return
     }
 
+    let has_fda = has_full_disk_access()
+
     match move pkt.job {
         .SmartCare => {
-            set_progress(mailbox, gen, "Scanning caches, logs, and developer files…", 0.12f32)
-            let junk = scan_system_junk(home, active_gen, gen)
-            if is_cancelled(active_gen, gen) {
-                finish_worker_cancelled(mailbox, gen)
-                return
+            set_progress(mailbox, gen, "Scanning caches, clutter, apps, and performance in parallel…", 0.25f32)
+
+            let (junk, clutter, apps, perf) = scope {
+                let t_junk = fork {
+                    scan_system_junk(home, has_fda, active_gen, gen)
+                }
+                let t_clutter = fork {
+                    scan_my_clutter(home, has_fda, active_gen, gen)
+                }
+                let t_apps = fork {
+                    scan_applications(home, has_fda, active_gen, gen)
+                }
+                let t_perf = fork {
+                    sample_live_performance(home, true)
+                }
+                (
+                    std.tasks.Task.join_ok(move t_junk),
+                    std.tasks.Task.join_ok(move t_clutter),
+                    std.tasks.Task.join_ok(move t_apps),
+                    std.tasks.Task.join_ok(move t_perf),
+                )
             }
 
-            set_progress(mailbox, gen, "Finding large files and duplicate copies…", 0.44f32)
-            let clutter = scan_my_clutter(home, active_gen, gen)
-            if is_cancelled(active_gen, gen) {
-                finish_worker_cancelled(mailbox, gen)
-                return
-            }
-
-            set_progress(mailbox, gen, "Scanning installed applications…", 0.76f32)
-            let apps = scan_applications(home, active_gen, gen)
-            if is_cancelled(active_gen, gen) {
-                finish_worker_cancelled(mailbox, gen)
-                return
-            }
-
-            set_progress(mailbox, gen, "Reading system performance and background items…", 0.94f32)
-            let perf = sample_live_performance(home, true)
             if is_cancelled(active_gen, gen) {
                 finish_worker_cancelled(mailbox, gen)
                 return
@@ -109,7 +110,7 @@ pub fn execute_worker_job(
         }
         .SystemJunk => {
             set_progress(mailbox, gen, "Scanning caches, logs, and developer files…", 0.28f32)
-            let junk = scan_system_junk(home, active_gen, gen)
+            let junk = scan_system_junk(home, has_fda, active_gen, gen)
             if is_cancelled(active_gen, gen) {
                 finish_worker_cancelled(mailbox, gen)
                 return
@@ -118,7 +119,7 @@ pub fn execute_worker_job(
         }
         .SpaceLens { dir } => {
             set_progress(mailbox, gen, "Mapping disk usage in ${shorten_home(dir, home)}…", 0.35f32)
-            let snap = scan_space_lens(dir, active_gen, gen)
+            let snap = scan_space_lens(dir, home, has_fda, active_gen, gen)
             if is_cancelled(active_gen, gen) {
                 finish_worker_cancelled(mailbox, gen)
                 return
@@ -127,7 +128,7 @@ pub fn execute_worker_job(
         }
         .MyClutter => {
             set_progress(mailbox, gen, "Scanning duplicates, large files, and installers…", 0.30f32)
-            let report = scan_my_clutter(home, active_gen, gen)
+            let report = scan_my_clutter(home, has_fda, active_gen, gen)
             if is_cancelled(active_gen, gen) {
                 finish_worker_cancelled(mailbox, gen)
                 return
@@ -136,7 +137,7 @@ pub fn execute_worker_job(
         }
         .Applications => {
             set_progress(mailbox, gen, "Scanning installed apps and ~/Library leftovers…", 0.32f32)
-            let report = scan_applications(home, active_gen, gen)
+            let report = scan_applications(home, has_fda, active_gen, gen)
             if is_cancelled(active_gen, gen) {
                 finish_worker_cancelled(mailbox, gen)
                 return

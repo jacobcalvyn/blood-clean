@@ -1,7 +1,7 @@
 /// Native Apple SF Symbols and real macOS NSWorkspace file/app icons via `pkg/ui`.
 namespace blood_clean
 
-/// Geometric Blood Clean brand mark (22x22 GPU emblem in Apple Blue + Teal).
+/// Geometric Blood Clean brand mark (22x22 GPU emblem adapting to Blood Crimson or Aqua accent).
 pub fn draw_brand_mark<Msg>(mut v: ui.View<Msg>, key: str, p: Palette) {
     v.canvas_static(key, ui.Size { w: 22.0f32, h: 22.0f32 }) { mut ctx =>
         let c = ui.canvas.Pt.new(11.0f32, 11.0f32)
@@ -12,7 +12,7 @@ pub fn draw_brand_mark<Msg>(mut v: ui.View<Msg>, key: str, p: Palette) {
         })
         ctx.arc(c, 5.2f32, -1.2f32, 2.2f32, ui.canvas.StrokeStyle {
             width: 1.6f32,
-            ink: p.teal,
+            ink: p.link,
         })
         ctx.ring(c, 1.8f32, 0.0f32, pi2, 1.0f32, ui.canvas.StrokeStyle {
             width: 3.4f32,

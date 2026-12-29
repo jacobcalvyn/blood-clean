@@ -1,4 +1,4 @@
-/// Module 2: Space Lens — Disk hierarchy analyzer measuring APFS allocated blocks via lstat.
+/// Module 2: Space Lens — Disk hierarchy analyzer measuring APFS allocated blocks in parallel via `getattrlistbulk`.
 namespace blood_clean
 
 pub struct SpaceEntry {
@@ -16,20 +16,37 @@ pub struct SpaceLensSnapshot {
     pub root_path: str
     pub total_bytes: u64 = 0
     pub entries: Vec<SpaceEntry> = []
+    pub skipped_denied: u64 = 0
     pub elapsed_ms: u64 = 0
 }
 
-/// Scans immediate children of `dir`, computes recursive APFS disk sizes without following symlinks,
-/// and sorts descending by allocated bytes.
+priv struct SpaceChildWork {
+    name: str
+    path: str
+    is_dir: bool
+    allocated: u64
+}
+
+priv struct SpaceChildDone {
+    entry: SpaceEntry
+    skipped_denied: u64
+}
+
+/// Scans immediate children of `dir` in parallel using APFS `getattrlistbulk` without following symlinks.
+/// When `has_fda` is false, skips macOS 14+ TCC-protected app container directories instead of triggering repeated prompts.
 pub fn scan_space_lens(
     dir: str,
+    home: str,
+    has_fda: bool,
     active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
     gen: u64,
-) -> SpaceLensSnapshot needs { std.sys.Fs, MacSys } {
+) -> SpaceLensSnapshot needs { std.sys.Fs, MacSys, std.tasks.Tasks } {
     let t0 = std.perf.now_ns()
-    let entries: Vec<SpaceEntry> = []
     let raw_list = (try std.sys.Fs.list(dir)).ok() ?? []
-    let total: u64 = 0
+    let work: Vec<SpaceChildWork> = []
+    let skipped_denied: u64 = 0
+    let skip_tcc = !has_fda
+    let explicit_cloud_root = is_cloud_storage_path(dir, home)
 
     for item in raw_list {
         if is_cancelled(active_gen, gen) { break }
@@ -39,31 +56,69 @@ pub fn scan_space_lens(
             continue
         }
         let child = join_child(dir, item.name)
+        if !explicit_cloud_root && is_cloud_storage_path(child, home) {
+            continue
+        }
+        if skip_tcc && is_tcc_protected_user_path(child, home) {
+            skipped_denied = skipped_denied.saturating_add(1)
+            continue
+        }
         let .Some(st) = lstat_path(child) else { continue }
         if st.kind == KIND_DIR {
-            let m = measure_path(child, 35_000, 12u32, active_gen, gen)
-            total = total.saturating_add(m.allocated_bytes)
-            entries.push(SpaceEntry {
+            work.push(SpaceChildWork {
                 name: item.name.clone(),
                 path: move child,
-                size_bytes: m.allocated_bytes,
-                file_count: m.file_count,
                 is_dir: true,
-                share_pct: 0.0,
-                truncated: m.truncated,
+                allocated: 0,
             })
         } else if st.kind == KIND_FILE {
-            total = total.saturating_add(st.allocated)
-            entries.push(SpaceEntry {
+            work.push(SpaceChildWork {
                 name: item.name.clone(),
                 path: move child,
-                size_bytes: st.allocated,
-                file_count: 1,
                 is_dir: false,
-                share_pct: 0.0,
-                truncated: false,
+                allocated: st.allocated,
             })
         }
+    }
+
+    let scan_opts = ScanOpts { skip_tcc, skip_cloud: !explicit_cloud_root }
+    let results = std.tasks.par_map_dynamic(work.view_of(), 1u64) { item =>
+        if item.is_dir {
+            let m = measure_path_opts(item.path, 40_000, 12u32, active_gen, gen, scan_opts)
+            SpaceChildDone {
+                entry: SpaceEntry {
+                    name: item.name.clone(),
+                    path: item.path.clone(),
+                    size_bytes: m.allocated_bytes,
+                    file_count: m.file_count,
+                    is_dir: true,
+                    share_pct: 0.0,
+                    truncated: m.truncated,
+                },
+                skipped_denied: m.skipped_denied,
+            }
+        } else {
+            SpaceChildDone {
+                entry: SpaceEntry {
+                    name: item.name.clone(),
+                    path: item.path.clone(),
+                    size_bytes: item.allocated,
+                    file_count: 1,
+                    is_dir: false,
+                    share_pct: 0.0,
+                    truncated: false,
+                },
+                skipped_denied: 0,
+            }
+        }
+    }
+
+    let entries: Vec<SpaceEntry> = []
+    let total: u64 = 0
+    for r in move results {
+        total = total.saturating_add(r.entry.size_bytes)
+        skipped_denied = skipped_denied.saturating_add(r.skipped_denied)
+        entries.push(move r.entry)
     }
 
     entries.sort_by { a, b => b.size_bytes.cmp(a.size_bytes) }
@@ -83,6 +138,7 @@ pub fn scan_space_lens(
         root_path: dir.clone(),
         total_bytes: total,
         entries: move entries,
+        skipped_denied,
         elapsed_ms,
     }
 }

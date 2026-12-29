@@ -141,7 +141,7 @@ test "clutter selected_bytes and apps recompute_totals deduplicate overlapping p
 }
 
 test "scan_system_junk excludes dedicated caches from User App Caches and leaves Trash unselected" {
-    provide { std.sys.Host, MacSys } {
+    provide { std.sys.Host, std.tasks.PoolTasks, MacSys } {
         let tmp = std.r#test.TempDir.with_prefix("blood_clean_junk")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let fake_home = tmp.path()
@@ -168,7 +168,7 @@ test "scan_system_junk excludes dedicated caches from User App Caches and leaves
         let active_gen = new_scan_gen(0u64)
         defer std.sync.Shared.release(move active_gen)
 
-        let report = scan_system_junk(fake_home, active_gen, 0u64)
+        let report = scan_system_junk(fake_home, true, active_gen, 0u64)
         // Category 0 = User App Caches: must contain Google/Updater, never Homebrew or Google/Chrome
         let user_caches = report.categories[0]
         assert user_caches.items.len() == 1
@@ -189,6 +189,62 @@ test "scan_system_junk excludes dedicated caches from User App Caches and leaves
         assert trash_cat.items.len() == 1
         assert !trash_cat.items[0].selected
         assert !report.has_selected_trash_entries()
+
+        // Without Full Disk Access, Trash Bins is skipped cleanly without triggering OS prompts.
+        let no_fda_report = scan_system_junk(fake_home, false, active_gen, 0u64)
+        assert no_fda_report.categories[6].items.is_empty()
+        assert no_fda_report.skipped_denied >= 1
+    }
+}
+
+test "APFS getattrlistbulk tree engine measures folders, collects single-pass Downloads installers, and caches Space Lens" {
+    provide { std.sys.Host, std.tasks.PoolTasks, MacSys } {
+        let tmp = std.r#test.TempDir.with_prefix("blood_clean_apfs")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let fake_home = tmp.path()
+
+        let dl_dir = "$fake_home/Downloads"
+        let sub_dir = "$dl_dir/nested"
+        std.sys.Fs.make_dir_all(sub_dir)?
+
+        let small_pkg: Vec<u8> = Vec.filled(8_192, 65u8)
+        let normal_doc: Vec<u8> = Vec.filled(8_192, 66u8)
+        std.sys.Fs.write("$dl_dir/SmallTool.dmg", small_pkg)?
+        std.sys.Fs.write("$sub_dir/notes.txt", normal_doc)?
+
+        let active_gen = new_scan_gen(0u64)
+        defer std.sync.Shared.release(move active_gen)
+
+        let measured = measure_path_opts(dl_dir, 10_000, 8u32, active_gen, 0u64, ScanOpts {})
+        assert measured.file_count == 2
+        assert measured.dir_count == 2
+        assert measured.logical_bytes == 16_384
+        assert measured.allocated_bytes > 0
+
+        // Single-pass collector with include_installers captures < 1 MB .dmg while ignoring < 1 MB .txt.
+        let (collected, _denied) = collect_regular_files_fast(
+            dl_dir,
+            1_000_000,
+            10_000,
+            8u32,
+            ScanOpts { skip_packages: true, include_installers: true },
+            active_gen,
+            0u64,
+        )
+        assert collected.len() == 1
+        assert collected[0].name == "SmallTool.dmg"
+
+        // Space Lens parallel scan + navigation cache hit & invalidation.
+        let snap = scan_space_lens(fake_home, fake_home, true, active_gen, 0u64)
+        assert snap.entries.len() == 1
+        assert snap.entries[0].name == "Downloads"
+        assert snap.total_bytes > 0
+
+        let st = AppState { home: fake_home.clone(), macos_info: "Apple Silicon" }
+        st.cache_space_snapshot(snap)
+        assert st.lookup_space_cache(fake_home) is .Some(_)
+        st.invalidate_space_cache()
+        assert st.lookup_space_cache(fake_home) is .None
     }
 }
 
@@ -218,7 +274,7 @@ test "macho universal binary detector identifies arm64 + x86_64 fat slices via b
 }
 
 test "blake3 2-stage duplicate finder groups identical files and keeps oldest original" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.with_prefix("blood_clean_dup")?
         defer std.r#test.TempDir.close_quiet(move tmp)
 
@@ -489,8 +545,13 @@ test "FakeShell interactions drive tabs, toggles, confirm modal, and ui.desktop.
 
         let sb = ui.key("app_root").child("main_split").child("sidebar_wrap").child("sidebar")
 
-        // Toggle Dark Mode & Dry Run Mode from sidebar controls
-        send_test_input(mut w, mut h, .Activate { id: sb.child("brand").child("th_sw") }, mailbox)
+        // Toggle Theme Style (Blood <-> Aqua), Dark Mode, and Dry Run Mode from sidebar controls
+        assert h.state.theme_style == .Blood
+        send_test_input(mut w, mut h, .Activate { id: sb.child("brand").child("th_ctrls").child("th_style") }, mailbox)
+        assert h.state.theme_style == .Aqua
+        send_test_input(mut w, mut h, .Activate { id: sb.child("brand").child("th_ctrls").child("th_style") }, mailbox)
+        assert h.state.theme_style == .Blood
+        send_test_input(mut w, mut h, .Activate { id: sb.child("brand").child("th_ctrls").child("th_sw") }, mailbox)
         assert h.state.dark_mode
         send_test_input(mut w, mut h, .Activate { id: sb.child("safety_dock").child("dry_sw") }, mailbox)
         assert !h.state.dry_run
@@ -544,60 +605,65 @@ test "FakeShell interactions drive tabs, toggles, confirm modal, and ui.desktop.
 test "ui.lint_layout and ui.lint_contrast report zero critical defects across screens and themes" {
     let tabs: Vec<NavTab> = [.SmartCare, .Cleanup, .SpaceLens, .MyClutter, .Applications, .Performance]
     let dims: Vec<(f32, f32)> = [(1220.0f32, 780.0f32), (980.0f32, 640.0f32)]
+    let styles: Vec<ThemeStyle> = [.Blood, .Aqua]
     let themes: Vec<bool> = [false, true]
 
     for dim in dims {
         let w = ui.Scene.open<Msg>(1024, dim.0, dim.1)
         let sh = ui.FakeShell {}
-        for dark in themes {
-            for tab in tabs {
-                let state = make_test_ui_state()
-                state.dark_mode = dark
-                state.tab = tab
-                if tab == .Cleanup {
-                    state.banner_text = "Preview complete: 1 item (120 MB) checked."
-                    state.banner_is_error = false
-                } else if tab == .MyClutter {
-                    state.banner_text = "Could not move 1 item to Trash. Close apps using it and try again."
-                    state.banner_is_error = true
-                } else if tab == .Applications && !state.apps.apps.is_empty() {
-                    state.apps.apps[0].is_running = true
-                } else if tab == .Performance {
-                    state.last_maintenance = .Some(MaintenanceResult {
-                        task_name: "Flush DNS Cache",
-                        ok: true,
-                        detail: "Completed in 42 ms.",
-                    })
-                }
-                w.invalidate()
-                let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_app_scene)
-
-                let cfg = ui.LayoutLintConfig {
-                    theme: ui_theme_of(dark),
-                    check_viewport_read: true,
-                    check_text_below_6pt: true,
-                }
-                let findings = ui.lint_layout(w, cfg)
-                let contrast_findings: Vec<ui.LayoutFinding> = []
-                ui.lint_contrast(w, ui.ContrastConfig { theme: ui_theme_of(dark), min_text: 4.5f32, min_ui: 3.0f32 }, mut contrast_findings)
-
-                for f in findings {
-                    if f.rule is .ViewportRead
-                        || f.rule is .DuplicateSiblingKey
-                        || f.rule is .ZeroSizeInteractive
-                        || f.rule is .TinyHitTarget
-                        || f.rule is .CanvasOverflow
-                        || f.rule is .TextBelow6pt
-                    {
-                        dbg(f.detail.clone())
-                        assert false
+        for style in styles {
+            for dark in themes {
+                for tab in tabs {
+                    let state = make_test_ui_state()
+                    state.theme_style = style
+                    state.dark_mode = dark
+                    state.tab = tab
+                    if tab == .Cleanup {
+                        state.banner_text = "Preview complete: 1 item (120 MB) checked."
+                        state.banner_is_error = false
+                    } else if tab == .MyClutter {
+                        state.banner_text = "Could not move 1 item to Trash. Close apps using it and try again."
+                        state.banner_is_error = true
+                    } else if tab == .Applications && !state.apps.apps.is_empty() {
+                        state.apps.apps[0].is_running = true
+                    } else if tab == .Performance {
+                        state.last_maintenance = .Some(MaintenanceResult {
+                            task_name: "Flush DNS Cache",
+                            ok: true,
+                            detail: "Completed in 42 ms.",
+                        })
                     }
+                    w.invalidate()
+                    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_app_scene)
+
+                    let cfg = ui.LayoutLintConfig {
+                        theme: ui_theme_of(dark),
+                        check_viewport_read: true,
+                        check_text_below_6pt: true,
+                    }
+                    let findings = ui.lint_layout(w, cfg)
+                    let contrast_findings: Vec<ui.LayoutFinding> = []
+                    ui.lint_contrast(w, ui.ContrastConfig { theme: ui_theme_of(dark), min_text: 4.5f32, min_ui: 3.0f32 }, mut contrast_findings)
+
+                    for f in findings {
+                        if f.rule is .ViewportRead
+                            || f.rule is .DuplicateSiblingKey
+                            || f.rule is .ZeroSizeInteractive
+                            || f.rule is .TinyHitTarget
+                            || f.rule is .CanvasOverflow
+                            || f.rule is .TextBelow6pt
+                        {
+                            dbg(f.detail.clone())
+                            assert false
+                        }
+                    }
+                    for cf in contrast_findings {
+                        let sname = if style is .Blood { "Blood" } else { "Aqua" }
+                        let info = "style=$sname dark=$dark tab=${tab.title()} node=${cf.node} measured=${cf.measured} limit=${cf.limit} detail=${cf.detail}"
+                        dbg(info)
+                    }
+                    assert contrast_findings.is_empty()
                 }
-                for cf in contrast_findings {
-                    let info = "dark=$dark tab=${tab.title()} node=${cf.node} measured=${cf.measured} limit=${cf.limit} detail=${cf.detail}"
-                    dbg(info)
-                }
-                assert contrast_findings.is_empty()
             }
         }
     }

@@ -29,6 +29,29 @@ pub struct SystemMetrics {
     pub battery_charging: i32 = -1
 }
 
+@repr(C)
+@derive(Copy, Eq)
+pub struct NativeTreeMeasure {
+    pub allocated_bytes: u64 = 0
+    pub logical_bytes: u64 = 0
+    pub file_count: u64 = 0
+    pub dir_count: u64 = 0
+    pub skipped_denied: u64 = 0
+    pub truncated: u8 = 0u8
+    pub pad0: u8 = 0u8
+    pub pad1: u8 = 0u8
+    pub pad2: u8 = 0u8
+    pub pad3: u8 = 0u8
+    pub pad4: u8 = 0u8
+    pub pad5: u8 = 0u8
+    pub pad6: u8 = 0u8
+}
+
+pub const BC_SCAN_SKIP_TCC: u32 = 1u32
+pub const BC_SCAN_SKIP_CLOUD: u32 = 2u32
+pub const BC_SCAN_SKIP_PACKAGES: u32 = 4u32
+pub const BC_SCAN_INCLUDE_INSTALLERS: u32 = 8u32
+
 @derive(Copy, Eq)
 pub struct LstatInfo {
     pub allocated: u64 = 0
@@ -108,6 +131,31 @@ pub shareable extern service MacSys {
 
     @target(os: "macos")
     fn empty_user_trash(mut err_buf: [u8], mut err_len: u64) -> i32 = "bc_empty_user_trash"
+
+    @target(os: "macos")
+    fn set_cancel_gen(gen: u64) = "bc_set_cancel_gen"
+
+    @target(os: "macos")
+    fn measure_tree(
+        root: [u8],
+        max_entries: u64,
+        max_depth: u32,
+        expected_gen: u64,
+        flags: u32,
+        mut out: NativeTreeMeasure,
+    ) -> i32 = "bc_measure_tree"
+
+    @target(os: "macos")
+    fn collect_files(
+        root: [u8],
+        min_bytes: u64,
+        max_entries: u64,
+        max_depth: u32,
+        expected_gen: u64,
+        flags: u32,
+        mut out_buf: [u8],
+        mut out_skipped_denied: u64,
+    ) -> i32 = "bc_collect_files"
 }
 
 /// Main-thread AppKit / NSWorkspace / NSFileManager mutations (never reachable from background forks).
@@ -166,6 +214,57 @@ pub fn get_system_metrics() -> SystemMetrics needs { MacSys } {
     let m = SystemMetrics {}
     let _ = MacSys.get_system_metrics(mut m)
     m
+}
+
+pub fn set_native_cancel_gen(gen: u64) needs { MacSys } {
+    MacSys.set_cancel_gen(gen)
+}
+
+pub fn measure_tree_native(
+    root: str,
+    max_entries: u64,
+    max_depth: u32,
+    expected_gen: u64,
+    flags: u32,
+) -> Option<NativeTreeMeasure> needs { MacSys } {
+    let out = NativeTreeMeasure {}
+    let rc = MacSys.measure_tree(root, max_entries, max_depth, expected_gen, flags, mut out)
+    if rc != 0 { return .None }
+    .Some(out)
+}
+
+pub fn collect_files_native(
+    root: str,
+    min_bytes: u64,
+    max_entries: u64,
+    max_depth: u32,
+    expected_gen: u64,
+    flags: u32,
+) -> (Vec<ScannedFile>, u64) needs { MacSys } {
+    let buf: Vec<u8> = Vec.filled(2_097_152, 0u8)
+    let denied: u64 = 0
+    let n = MacSys.collect_files(root, min_bytes, max_entries, max_depth, expected_gen, flags, mut buf, mut denied)
+    let out: Vec<ScannedFile> = []
+    let len = clamp_c_len(n, buf.len())
+    if len == 0 { return (out, denied) }
+    let raw = std.text.from_utf8_lossy(buf.view_of()[0..len])
+    let lines = raw.lines()
+    for line in lines {
+        if line.is_empty() { continue }
+        let cols = line.split("\t")
+        if cols.len() < 5 { continue }
+        let alloc = (try std.num.parse_u64(cols[0])).ok() ?? 0
+        let logical = (try std.num.parse_u64(cols[1])).ok() ?? 0
+        let mtime = (try std.num.parse_u64(cols[2])).ok() ?? 0
+        out.push(ScannedFile {
+            path: cols[4].clone(),
+            name: cols[3].clone(),
+            allocated_bytes: alloc,
+            logical_bytes: logical,
+            mtime_secs: mtime,
+        })
+    }
+    (out, denied)
 }
 
 pub fn lstat_path(path: str) -> Option<LstatInfo> needs { MacSys } {

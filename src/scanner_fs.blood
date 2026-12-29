@@ -8,6 +8,7 @@ pub struct TreeMeasure {
     pub logical_bytes: u64 = 0
     pub file_count: u64 = 0
     pub dir_count: u64 = 0
+    pub skipped_denied: u64 = 0
     pub truncated: bool = false
 }
 
@@ -80,141 +81,135 @@ pub fn new_scan_gen(init: u64) -> std.sync.Shared<std.sync.CachePadded<std.sync.
     std.sync.Shared.new(std.sync.CachePadded.new(std.sync.Atomic.new(init)))
 }
 
-pub fn store_scan_gen(active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>, gen: u64) {
+pub fn store_scan_gen(
+    active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
+    gen: u64,
+) needs { MacSys } {
     active_gen.with { p => p.value.store(gen, .Relaxed) }
+    set_native_cancel_gen(gen)
 }
 
 pub fn is_cancelled(active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>, expected_gen: u64) -> bool {
     active_gen.with { p => p.value.load(.Relaxed) != expected_gen }
 }
 
-/// Measures a file or directory tree without following symlinks.
-/// Stops cleanly if `max_entries` is exceeded or `active_gen` no longer matches `gen`.
+/// Returns true if `path` is a macOS 14+ TCC "Data from Other Apps" / FDA-gated path that triggers
+/// repeated permission prompts when Full Disk Access is not yet enabled.
+pub fn is_tcc_protected_user_path(path: str, home: str) -> bool {
+    if home.is_empty() { return false }
+    let low = ascii_lower(normalize_lexical_path(path))
+    let low_home = ascii_lower(normalize_lexical_path(home))
+    let prefix = "$low_home/"
+    if !low.starts_with(prefix) { return false }
+    let rel: view str = low[prefix.len()..]
+    is_tcc_rel_match(rel, "library/containers")
+        || is_tcc_rel_match(rel, "library/group containers")
+        || is_tcc_rel_match(rel, "library/safari")
+        || is_tcc_rel_match(rel, "library/mail")
+        || is_tcc_rel_match(rel, "library/messages")
+        || is_tcc_rel_match(rel, "library/calendars")
+        || is_tcc_rel_match(rel, "library/cookies")
+        || is_tcc_rel_match(rel, "library/homekit")
+        || is_tcc_rel_match(rel, "library/identityservices")
+        || is_tcc_rel_match(rel, "library/photos")
+        || is_tcc_rel_match(rel, "library/personalizationportrait")
+        || is_tcc_rel_match(rel, "library/suggestions")
+        || is_tcc_rel_match(rel, "library/metadata/corespotlight")
+        || is_tcc_rel_match(rel, "library/accounts")
+        || is_tcc_rel_match(rel, "library/application support/addressbook")
+        || is_tcc_rel_match(rel, "library/application support/callhistorydb")
+        || is_tcc_rel_match(rel, "library/application support/clouddocs")
+        || is_tcc_rel_match(rel, "library/application support/mobilesync")
+        || is_tcc_rel_match(rel, "library/caches/com.apple.safari")
+}
+
+/// Returns true if `path` lives inside a CloudStorage / iCloud Drive FileProvider mount.
+pub fn is_cloud_storage_path(path: str, home: str) -> bool {
+    if home.is_empty() { return false }
+    let low = ascii_lower(normalize_lexical_path(path))
+    let low_home = ascii_lower(normalize_lexical_path(home))
+    let prefix = "$low_home/"
+    if !low.starts_with(prefix) { return false }
+    let rel: view str = low[prefix.len()..]
+    is_tcc_rel_match(rel, "library/cloudstorage")
+        || is_tcc_rel_match(rel, "library/mobile documents")
+}
+
+priv fn is_tcc_rel_match(rel: view str, target: str) -> bool {
+    if rel == target { return true }
+    if rel.len() > target.len() && rel.starts_with(target) {
+        let bytes: [u8] = rel
+        return bytes[target.len()] == '/'
+    }
+    false
+}
+
+@derive(Copy, Eq)
+pub struct ScanOpts {
+    pub skip_tcc: bool = false
+    pub skip_cloud: bool = true
+    pub skip_packages: bool = false
+    pub include_installers: bool = false
+}
+
+/// Measures a file or directory tree via native APFS `getattrlistbulk` (single-syscall batch metadata,
+/// symlink-safe, mount-boundary safe, skips cloud/FileProvider mounts and optionally TCC-gated dirs).
+pub fn measure_path_opts(
+    root: str,
+    max_entries: u64,
+    max_depth: u32,
+    active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
+    gen: u64,
+    opts: ScanOpts,
+) -> TreeMeasure needs { MacSys } {
+    if is_cancelled(active_gen, gen) {
+        return TreeMeasure { truncated: true }
+    }
+    let flags: u32 = (if opts.skip_tcc { BC_SCAN_SKIP_TCC } else { 0u32 })
+        | (if opts.skip_cloud { BC_SCAN_SKIP_CLOUD } else { 0u32 })
+    match measure_tree_native(root, max_entries, max_depth, gen, flags) {
+        .Some(nm) => TreeMeasure {
+            allocated_bytes: nm.allocated_bytes,
+            logical_bytes: nm.logical_bytes,
+            file_count: nm.file_count,
+            dir_count: nm.dir_count,
+            skipped_denied: nm.skipped_denied,
+            truncated: nm.truncated != 0u8,
+        }
+        .None => TreeMeasure {}
+    }
+}
+
+/// Convenience wrapper measuring a path with default cloud-mount skipping enabled.
 pub fn measure_path(
     root: str,
     max_entries: u64,
     max_depth: u32,
     active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
     gen: u64,
-) -> TreeMeasure needs { std.sys.Fs, MacSys } {
-    let total = TreeMeasure {}
-    let .Some(info) = lstat_path(root) else { return total }
-
-    if info.kind == KIND_SYMLINK {
-        return TreeMeasure { allocated_bytes: info.allocated, logical_bytes: info.logical, file_count: 1 }
-    }
-    if info.kind == KIND_DATALESS {
-        return TreeMeasure { allocated_bytes: 0, logical_bytes: info.logical, file_count: 1 }
-    }
-    if info.kind != KIND_DIR {
-        return TreeMeasure { allocated_bytes: info.allocated, logical_bytes: info.logical, file_count: 1 }
-    }
-
-    // Iterative DFS stack to guarantee bounded call stack on deeply nested folders.
-    let dirs: Vec<str> = [root.clone()]
-    let depths: Vec<u32> = [0u32]
-    let visited: u64 = 0
-
-    while !dirs.is_empty() {
-        if is_cancelled(active_gen, gen) {
-            total.truncated = true
-            break
-        }
-        if visited >= max_entries {
-            total.truncated = true
-            break
-        }
-
-        let last_ix = dirs.len() - 1
-        let cur_dir = dirs[last_ix].clone()
-        let cur_depth = depths[last_ix]
-        dirs.truncate(last_ix)
-        depths.truncate(last_ix)
-        total.dir_count = total.dir_count.saturating_add(1)
-
-        let entries = (try std.sys.Fs.list(cur_dir)).ok() ?? []
-        for entry in entries {
-            visited = visited.saturating_add(1)
-            if visited >= max_entries {
-                total.truncated = true
-                break
-            }
-            let child = join_child(cur_dir, entry.name)
-            let .Some(st) = lstat_path(child) else { continue }
-            if st.kind == KIND_DIR {
-                if cur_depth < max_depth {
-                    dirs.push(move child)
-                    depths.push(cur_depth + 1u32)
-                }
-            } else if st.kind == KIND_FILE {
-                total.allocated_bytes = total.allocated_bytes.saturating_add(st.allocated)
-                total.logical_bytes = total.logical_bytes.saturating_add(st.logical)
-                total.file_count = total.file_count.saturating_add(1)
-            } else if st.kind == KIND_DATALESS {
-                total.logical_bytes = total.logical_bytes.saturating_add(st.logical)
-                total.file_count = total.file_count.saturating_add(1)
-            } else {
-                total.file_count = total.file_count.saturating_add(1)
-            }
-        }
-    }
-    total
+) -> TreeMeasure needs { MacSys } {
+    measure_path_opts(root, max_entries, max_depth, active_gen, gen, ScanOpts {})
 }
 
-/// Collects regular files under `root` meeting `min_bytes` (symlink-safe, skips `.app` internals
-/// and heavy VCS/package directories when `skip_packages` is true).
-pub fn collect_regular_files(
+/// Collects regular files under `root` via native APFS `getattrlistbulk` in a single pass.
+/// When `opts.include_installers` is true, also collects `< min_bytes` installer packages (`.dmg`, `.pkg`, `.iso`, `.xip`).
+pub fn collect_regular_files_fast(
     root: str,
     min_bytes: u64,
     max_entries: u64,
     max_depth: u32,
-    skip_packages: bool,
+    opts: ScanOpts,
     active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
     gen: u64,
-    mut out: Vec<ScannedFile>,
-) needs { std.sys.Fs, MacSys } {
-    let dirs: Vec<str> = [root.clone()]
-    let depths: Vec<u32> = [0u32]
-    let visited: u64 = 0
-
-    while !dirs.is_empty() {
-        if is_cancelled(active_gen, gen) { break }
-        if visited >= max_entries { break }
-
-        let last_ix = dirs.len() - 1
-        let cur_dir = dirs[last_ix].clone()
-        let cur_depth = depths[last_ix]
-        dirs.truncate(last_ix)
-        depths.truncate(last_ix)
-
-        let entries = (try std.sys.Fs.list(cur_dir)).ok() ?? []
-        for entry in entries {
-            visited += 1
-            if visited >= max_entries { break }
-            if skip_packages && should_skip_clutter_dir(entry.name) {
-                continue
-            }
-            let child = join_child(cur_dir, entry.name)
-            let .Some(st) = lstat_path(child) else { continue }
-            if st.kind == KIND_DIR {
-                if cur_depth < max_depth {
-                    dirs.push(move child)
-                    depths.push(cur_depth + 1u32)
-                }
-            } else if st.kind == KIND_FILE {
-                // Skip dataless / zero-allocated placeholders so iCloud files are never downloaded on scan.
-                if st.allocated > 0 && st.logical >= min_bytes {
-                    out.push(ScannedFile {
-                        path: move child,
-                        name: entry.name.clone(),
-                        allocated_bytes: st.allocated,
-                        logical_bytes: st.logical,
-                        mtime_secs: st.mtime_secs,
-                    })
-                }
-            }
-        }
+) -> (Vec<ScannedFile>, u64) needs { MacSys } {
+    if is_cancelled(active_gen, gen) {
+        return ([], 0)
     }
+    let flags: u32 = (if opts.skip_cloud { BC_SCAN_SKIP_CLOUD } else { 0u32 })
+        | (if opts.skip_packages { BC_SCAN_SKIP_PACKAGES } else { 0u32 })
+        | (if opts.skip_tcc { BC_SCAN_SKIP_TCC } else { 0u32 })
+        | (if opts.include_installers { BC_SCAN_INCLUDE_INSTALLERS } else { 0u32 })
+    collect_files_native(root, min_bytes, max_entries, max_depth, gen, flags)
 }
 
 /// Joins a parent directory and a child entry name cleanly without double slashes.
@@ -226,16 +221,4 @@ pub fn join_child(dir: str, name: str) -> str {
     } else {
         "$dir/$name"
     }
-}
-
-priv fn should_skip_clutter_dir(name: str) -> bool {
-    name == ".git"
-        || name == "node_modules"
-        || name == ".Trash"
-        || name == "Library"
-        || name.ends_with(".photoslibrary")
-        || name.ends_with(".app")
-        || name.ends_with(".framework")
-        || name.ends_with(".xcodeproj")
-        || name.ends_with(".xcarchive")
 }

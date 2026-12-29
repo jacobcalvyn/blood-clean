@@ -6,7 +6,7 @@ priv fn worker_thread_loop(
     home: str,
     move mailbox: std.sync.Shared<std.sync.Mutex<WorkerMailbox>>,
     move active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
-) needs { std.sys.Fs, MacSys } {
+) needs { std.sys.Fs, MacSys, std.tasks.Tasks } {
     defer std.sync.Shared.release_mutex(move mailbox)
     defer std.sync.Shared.release(move active_gen)
 
@@ -52,7 +52,7 @@ priv fn shell_spec(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
 }
 
 pub fn draw_app_scene(s: AppState, mut v: ui.View<Msg>) {
-    let p = palette(s.dark_mode)
+    let p = palette_for(s.theme_style, s.dark_mode)
     let root_bg = v.style(ui.Style { bg: .Some(p.canvas) })
 
     v.stack("app_root", ui.Box { w: .Fill, h: .Fill, style: root_bg }) { mut v =>
@@ -70,6 +70,7 @@ pub fn draw_app_scene(s: AppState, mut v: ui.View<Msg>) {
             v.key(.Char { ch: '5' }, cmd_mod, Msg.SelectTab { tab: .Applications })
             v.key(.Char { ch: '6' }, cmd_mod, Msg.SelectTab { tab: .Performance })
             v.key(.Char { ch: 'd' }, cmd_shift_mod, Msg.ToggleTheme)
+            v.key(.Char { ch: 't' }, cmd_shift_mod, Msg.ToggleThemeStyle)
             let refresh_msg = match s.tab {
                 .SmartCare => Msg.StartSmartCare
                 .Cleanup => Msg.StartJunkScan
@@ -257,6 +258,16 @@ priv fn queue_scan(mut s: AppState, move job: ScanJob, label: str) {
     s.scan_progress = 0.08f32
     s.scan_label = label.clone()
     s.pending_job = .Some(move job)
+}
+
+priv fn open_or_scan_space_dir(mut s: AppState, move target: str) {
+    if s.lookup_space_cache(target) is .Some(cached) {
+        s.space = move cached
+        s.has_space_scan = true
+        s.selected_space_idx = .None
+        return
+    }
+    queue_scan(mut s, .SpaceLens { dir: target.clone() }, "Mapping ${shorten_home(target, s.home)}…")
 }
 
 priv fn resolve_space_preset(home: str, preset: u64) -> str {
@@ -758,6 +769,7 @@ priv fn drain_mailbox(
                 sync_dock_badge(s)
             }
             .SpaceDone { snapshot } => {
+                s.cache_space_snapshot(snapshot)
                 s.space = move snapshot
                 s.has_space_scan = true
                 s.selected_space_idx = .None
@@ -816,6 +828,9 @@ pub fn handle_ui_msg(
         .ToggleTheme => {
             s.dark_mode = !s.dark_mode
         }
+        .ToggleThemeStyle => {
+            s.theme_style = if s.theme_style is .Blood { .Aqua } else { .Blood }
+        }
         .OpenFullDiskAccess => {
             let _ = open_full_disk_access_settings()
             s.banner_is_error = false
@@ -830,7 +845,11 @@ pub fn handle_ui_msg(
             if s.tab == .Performance || s.tab == .SmartCare {
                 s.perf.processes = list_top_processes(28u32)
             }
-            s.full_disk_access = has_full_disk_access()
+            let now_fda = has_full_disk_access()
+            if now_fda != s.full_disk_access {
+                s.full_disk_access = now_fda
+                s.invalidate_space_cache()
+            }
         }
         .PollScan => {
             drain_mailbox(mut s, mailbox)
@@ -843,7 +862,7 @@ pub fn handle_ui_msg(
         }
         .StartSpaceLens { preset } => {
             let target = resolve_space_preset(s.home, preset)
-            queue_scan(mut s, .SpaceLens { dir: target.clone() }, "Mapping ${shorten_home(target, s.home)}…")
+            open_or_scan_space_dir(mut s, move target)
         }
         .ChooseSpaceFolder => {
             let start_dir = if s.space.root_path.is_empty() { s.home.clone() } else { s.space.root_path.clone() }
@@ -857,7 +876,7 @@ pub fn handle_ui_msg(
             })).ok() ?? .None
             if picked is .Some(paths) && !paths.is_empty() {
                 let target = paths[0].clone()
-                queue_scan(mut s, .SpaceLens { dir: target.clone() }, "Mapping ${shorten_home(target, s.home)}…")
+                open_or_scan_space_dir(mut s, move target)
             }
         }
         .RescanSpaceLens => {
@@ -867,12 +886,12 @@ pub fn handle_ui_msg(
         .SpaceDrillInto { idx } => {
             if idx < s.space.entries.len() && s.space.entries[idx].is_dir {
                 let target = s.space.entries[idx].path.clone()
-                queue_scan(mut s, .SpaceLens { dir: target.clone() }, "Mapping ${shorten_home(target, s.home)}…")
+                open_or_scan_space_dir(mut s, move target)
             }
         }
         .SpaceGoUp => {
             let parent = parent_dir_or_root(s.space.root_path)
-            queue_scan(mut s, .SpaceLens { dir: parent.clone() }, "Mapping ${shorten_home(parent, s.home)}…")
+            open_or_scan_space_dir(mut s, move parent)
         }
         .StartClutterScan => {
             queue_scan(mut s, .MyClutter, "Scanning duplicates, large files, and installers…")
@@ -1062,7 +1081,11 @@ pub fn handle_ui_msg(
             s.confirm_target_size = 0
         }
         .ExecuteConfirm => {
+            let was_live = !s.dry_run
             execute_confirmed_action(mut s)
+            if was_live {
+                s.invalidate_space_cache()
+            }
             sync_dock_badge(s)
         }
         .DismissBanner => {
@@ -1083,6 +1106,7 @@ pub fn main() -> u8 {
         let start_tab: NavTab = .SmartCare
         let auto_scan = false
         let start_dark = false
+        let start_style: ThemeStyle = .Blood
         let cli_args = std.os.args()
         for a in cli_args {
             if a == "--tab=cleanup" {
@@ -1099,6 +1123,10 @@ pub fn main() -> u8 {
                 auto_scan = true
             } else if a == "--dark" {
                 start_dark = true
+            } else if a == "--theme=aqua" {
+                start_style = .Aqua
+            } else if a == "--theme=blood" {
+                start_style = .Blood
             }
         }
 
@@ -1106,6 +1134,7 @@ pub fn main() -> u8 {
             home: home.clone(),
             macos_info,
             full_disk_access: fda,
+            theme_style: start_style,
             dark_mode: start_dark,
             tab: start_tab,
             perf: move init_perf,
@@ -1125,28 +1154,29 @@ pub fn main() -> u8 {
         if auto_scan {
             match start_tab {
                 .SmartCare => {
-                    state.junk = scan_system_junk(home, active_gen, 0u64)
-                    state.clutter = scan_my_clutter(home, active_gen, 0u64)
-                    state.apps = scan_applications(home, active_gen, 0u64)
+                    state.junk = scan_system_junk(home, fda, active_gen, 0u64)
+                    state.clutter = scan_my_clutter(home, fda, active_gen, 0u64)
+                    state.apps = scan_applications(home, fda, active_gen, 0u64)
                     state.has_junk_scan = true
                     state.has_clutter_scan = true
                     state.has_apps_scan = true
                     state.has_smart_care = true
                 }
                 .Cleanup => {
-                    state.junk = scan_system_junk(home, active_gen, 0u64)
+                    state.junk = scan_system_junk(home, fda, active_gen, 0u64)
                     state.has_junk_scan = true
                 }
                 .SpaceLens => {
-                    state.space = scan_space_lens(home, active_gen, 0u64)
+                    state.space = scan_space_lens(home, home, fda, active_gen, 0u64)
+                    state.cache_space_snapshot(state.space)
                     state.has_space_scan = true
                 }
                 .MyClutter => {
-                    state.clutter = scan_my_clutter(home, active_gen, 0u64)
+                    state.clutter = scan_my_clutter(home, fda, active_gen, 0u64)
                     state.has_clutter_scan = true
                 }
                 .Applications => {
-                    state.apps = scan_applications(home, active_gen, 0u64)
+                    state.apps = scan_applications(home, fda, active_gen, 0u64)
                     state.has_apps_scan = true
                 }
                 .Performance => ()

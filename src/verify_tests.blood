@@ -553,6 +553,56 @@ test "verify.breaks fail-first mutation gate catches planted worker and modal re
 }
 
 @tag("verify")
+test "verify.property proves TCC and CloudStorage path classifiers under APFS casing and slash variants" {
+    let rt = verify.ReachTracker.new()
+    rt.expect(.Sometimes, "tcc_detected")
+    rt.expect(.Sometimes, "cloud_detected")
+    rt.expect(.Sometimes, "normal_allowed")
+
+    let tcc_paths: Vec<str> = [
+        "/Users/alice/Library/Containers/com.docker.docker",
+        "/Users/alice/Library/Group Containers/group.example",
+        "/Users/alice/Library/Safari",
+        "/Users/alice/Library/Caches/com.apple.Safari",
+        "/Users/alice/Library/Mail/V10",
+        "/Users/alice/Library/Messages",
+        "/Users/alice/Library/Photos",
+    ]
+    let cloud_paths: Vec<str> = [
+        "/Users/alice/Library/CloudStorage/GoogleDrive-test",
+        "/Users/alice/Library/Mobile Documents/com~apple~CloudDocs",
+    ]
+    let normal_paths: Vec<str> = [
+        "/Users/alice/Downloads",
+        "/Users/alice/Library/Caches/Homebrew",
+        "/Users/alice/Library/Developer/Xcode/DerivedData",
+        "/Applications/Xcode.app",
+    ]
+
+    verify.property(verify.TrialOptions { seed: 7741u64, trials: 250u64, name: "tcc_cloud_classifiers" }) { mut t =>
+        let home = random_ascii_case(mut t, "/Users/alice")
+        let kind = t.pick(3u64)
+        if kind == 0u64 {
+            let p = inject_extra_slashes(mut t, random_ascii_case(mut t, pick_str(mut t, tcc_paths.view_of())))
+            let hit = is_tcc_protected_user_path(p, home)
+            let _ = rt.sometimes("tcc_detected", hit)
+            hit
+        } else if kind == 1u64 {
+            let p = inject_extra_slashes(mut t, random_ascii_case(mut t, pick_str(mut t, cloud_paths.view_of())))
+            let hit = is_cloud_storage_path(p, home)
+            let _ = rt.sometimes("cloud_detected", hit)
+            hit
+        } else {
+            let p = inject_extra_slashes(mut t, random_ascii_case(mut t, pick_str(mut t, normal_paths.view_of())))
+            let ok = !is_tcc_protected_user_path(p, home) && !is_cloud_storage_path(p, home)
+            let _ = rt.sometimes("normal_allowed", ok)
+            ok
+        }
+    }
+    rt.assert_all()
+}
+
+@tag("verify")
 test "taped fuzz test proves path joining, parent navigation, and normalization invariants" (seed: u64, mut t: std.Tape) {
     let _ = seed
     let segs: Vec<str> = ["Users", "alice", "Downloads", "Caches", "app.dmg", "Library", ".Trash", "foo bar"]

@@ -82,7 +82,13 @@ pub fn draw_clutter(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 let sel = st_mono(mut v, FS_BASE, p.ink_primary)
                 let meta = st_muted(mut v, p, FS_SM)
                 v.text_box("sel", "Selected: ${format_bytes(sel_bytes)}", .Hug, .Hug, sel)
-                v.text_box("meta", "${format_count(s.clutter.scanned_file_count)} files indexed · ${format_duration_ms(s.clutter.elapsed_ms)}", .Hug, .Hug, meta)
+                let base_meta = "${format_count(s.clutter.scanned_file_count)} files indexed · ${format_duration_ms(s.clutter.elapsed_ms)}"
+                let meta_txt = if s.clutter.skipped_denied > 0 {
+                    "$base_meta · ${format_plural(s.clutter.skipped_denied, "protected folder", "protected folders")} skipped"
+                } else {
+                    base_meta
+                }
+                v.text_box("meta", meta_txt, .Hug, .Hug, meta)
             }
             if sel_bytes > 0 {
                 let lbl = if s.dry_run {

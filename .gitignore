@@ -8,4 +8,13 @@
 *.obj
 /blood_clean
 /dist/
+*.app/
+*.dmg
+*.xcarchive/
+*.p12
+*.cer
+*.mobileprovision
+*.entitlements.local
+.env
+.env.*
 .DS_Store

@@ -34,6 +34,7 @@ pub struct JunkScanReport {
     pub total_bytes: u64 = 0
     pub selected_bytes: u64 = 0
     pub item_count: u64 = 0
+    pub skipped_denied: u64 = 0
     pub elapsed_ms: u64 = 0
 }
 
@@ -97,16 +98,31 @@ priv struct CategoryMeta {
     risk: JunkRisk
 }
 
-/// Scans all macOS junk categories safely under the user's home directory without double-counting.
+priv struct JunkMeasureTarget {
+    name: str
+    path: str
+}
+
+priv struct JunkMeasureOut {
+    name: str
+    path: str
+    measure: TreeMeasure
+}
+
+/// Scans all macOS junk categories in parallel under the user's home directory without double-counting.
+/// When `has_fda` is false, skips macOS TCC-gated Safari cache / Trash without triggering repeated dialogs.
 pub fn scan_system_junk(
     home: str,
+    has_fda: bool,
     active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
     gen: u64,
-) -> JunkScanReport needs { std.sys.Fs, MacSys } {
+) -> JunkScanReport needs { std.sys.Fs, MacSys, std.tasks.Tasks } {
     let t0 = std.perf.now_ns()
     let claimed = new_secure_str_set()
     let claimed_parents = new_secure_str_set()
     let caches_dir = "$home/Library/Caches"
+    let skip_tcc = !has_fda
+    let total_denied: u64 = 0
 
     // Scan dedicated categories first so their paths are excluded from generic User App Caches.
     // 3. Xcode & Apple Developer Junk
@@ -118,7 +134,7 @@ pub fn scan_system_junk(
         ("CoreSimulator Caches", "$home/Library/Developer/CoreSimulator/Caches"),
         ("SwiftPM Cache", "$home/Library/Caches/org.swift.swiftpm"),
     ]
-    let xcode_cat = scan_explicit_targets(
+    let (xcode_cat, d_xcode) = scan_explicit_targets(
         CategoryMeta {
             id: "xcode_dev",
             title: "Xcode & Apple Dev Junk",
@@ -128,12 +144,15 @@ pub fn scan_system_junk(
         },
         xcode_roots,
         true,
+        home,
         caches_dir,
+        skip_tcc,
         mut claimed,
         mut claimed_parents,
         active_gen,
         gen,
     )
+    total_denied = total_denied.saturating_add(d_xcode)
 
     // 4. Developer Package Caches
     let dev_roots: Vec<(str, str)> = [
@@ -149,7 +168,7 @@ pub fn scan_system_junk(
         ("Gradle Caches", "$home/.gradle/caches"),
         ("CocoaPods Cache", "$home/Library/Caches/CocoaPods"),
     ]
-    let dev_cat = scan_explicit_targets(
+    let (dev_cat, d_dev) = scan_explicit_targets(
         CategoryMeta {
             id: "dev_caches",
             title: "Developer Package Caches",
@@ -159,12 +178,15 @@ pub fn scan_system_junk(
         },
         dev_roots,
         true,
+        home,
         caches_dir,
+        skip_tcc,
         mut claimed,
         mut claimed_parents,
         active_gen,
         gen,
     )
+    total_denied = total_denied.saturating_add(d_dev)
 
     // 5. Browser Caches (strictly cache folders, never bookmarks/cookies/profiles)
     let browser_roots: Vec<(str, str)> = [
@@ -175,7 +197,7 @@ pub fn scan_system_junk(
         ("Microsoft Edge Cache", "$home/Library/Caches/Microsoft Edge"),
         ("Firefox Cache", "$home/Library/Caches/Firefox"),
     ]
-    let browser_cat = scan_explicit_targets(
+    let (browser_cat, d_browser) = scan_explicit_targets(
         CategoryMeta {
             id: "browser_caches",
             title: "Browser Caches",
@@ -185,12 +207,15 @@ pub fn scan_system_junk(
         },
         browser_roots,
         true,
+        home,
         caches_dir,
+        skip_tcc,
         mut claimed,
         mut claimed_parents,
         active_gen,
         gen,
     )
+    total_denied = total_denied.saturating_add(d_browser)
 
     // 6. AI & Local Model Caches (Review by default so large weights aren't trashed accidentally)
     let ai_roots: Vec<(str, str)> = [
@@ -200,7 +225,7 @@ pub fn scan_system_junk(
         ("Ollama Model Blobs", "$home/.ollama/models/blobs"),
         ("LM Studio Cache", "$home/.cache/lm-studio"),
     ]
-    let ai_cat = scan_explicit_targets(
+    let (ai_cat, d_ai) = scan_explicit_targets(
         CategoryMeta {
             id: "ai_clutter",
             title: "AI & Model Caches",
@@ -210,15 +235,18 @@ pub fn scan_system_junk(
         },
         ai_roots,
         false,
+        home,
         caches_dir,
+        skip_tcc,
         mut claimed,
         mut claimed_parents,
         active_gen,
         gen,
     )
+    total_denied = total_denied.saturating_add(d_ai)
 
     // 1. User Application Caches (excludes paths already owned by Xcode, Dev, and Browser categories)
-    let user_caches = scan_dir_children_as_category(
+    let (user_caches, d_uc) = scan_dir_children_as_category(
         CategoryMeta {
             id: "user_caches",
             title: "User App Caches",
@@ -227,17 +255,20 @@ pub fn scan_system_junk(
             risk: .Safe,
         },
         caches_dir,
+        home,
         true,
         false,
+        skip_tcc,
         claimed,
         claimed_parents,
         active_gen,
         gen,
     )
+    total_denied = total_denied.saturating_add(d_uc)
 
     // 2. User System & App Logs
     let empty_set = new_secure_str_set()
-    let user_logs = scan_dir_children_as_category(
+    let (user_logs, d_ul) = scan_dir_children_as_category(
         CategoryMeta {
             id: "user_logs",
             title: "User App Logs",
@@ -246,31 +277,53 @@ pub fn scan_system_junk(
             risk: .Safe,
         },
         "$home/Library/Logs",
+        home,
         true,
         false,
+        skip_tcc,
         empty_set,
         empty_set,
         active_gen,
         gen,
     )
+    total_denied = total_denied.saturating_add(d_ul)
 
     // 7. User Trash (unchecked by default because removing Trash entries is permanent)
-    let trash_cat = scan_dir_children_as_category(
-        CategoryMeta {
-            id: "user_trash",
-            title: "Trash Bins",
-            subtitle: "Files in your macOS Trash (permanently deleted when cleaned)",
-            badge: "Review",
-            risk: .Review,
-        },
-        "$home/.Trash",
-        false,
-        true,
-        empty_set,
-        empty_set,
-        active_gen,
-        gen,
-    )
+    let (trash_cat, d_tr) = if skip_tcc {
+        total_denied = total_denied.saturating_add(1)
+        (
+            JunkCategory {
+                id: "user_trash",
+                title: "Trash Bins",
+                subtitle: "Enable Full Disk Access to inspect ~/.Trash entries",
+                badge: "Review",
+                risk: .Review,
+                items: [],
+                total_bytes: 0,
+            },
+            0u64,
+        )
+    } else {
+        scan_dir_children_as_category(
+            CategoryMeta {
+                id: "user_trash",
+                title: "Trash Bins",
+                subtitle: "Files in your macOS Trash (permanently deleted when cleaned)",
+                badge: "Review",
+                risk: .Review,
+            },
+            "$home/.Trash",
+            home,
+            false,
+            true,
+            false,
+            empty_set,
+            empty_set,
+            active_gen,
+            gen,
+        )
+    }
+    total_denied = total_denied.saturating_add(d_tr)
 
     let cats: Vec<JunkCategory> = [
         move user_caches,
@@ -282,7 +335,7 @@ pub fn scan_system_junk(
         move trash_cat,
     ]
 
-    let report = JunkScanReport { categories: move cats }
+    let report = JunkScanReport { categories: move cats, skipped_denied: total_denied }
     report.recompute_totals()
     let elapsed_ns = std.perf.now_ns() - t0
     report.elapsed_ms = elapsed_ns / 1_000_000
@@ -322,15 +375,18 @@ priv fn find_slash_from(s: str, start: u64) -> u64 {
 priv fn scan_dir_children_as_category(
     move meta: CategoryMeta,
     dir: str,
+    home: str,
     default_selected: bool,
     is_trash: bool,
+    skip_tcc: bool,
     claimed: std.SecureMap<str, bool>,
     claimed_parents: std.SecureMap<str, bool>,
     active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
     gen: u64,
-) -> JunkCategory needs { std.sys.Fs, MacSys } {
-    let items: Vec<JunkItem> = []
+) -> (JunkCategory, u64) needs { std.sys.Fs, MacSys, std.tasks.Tasks } {
     let entries = (try std.sys.Fs.list(dir)).ok() ?? []
+    let targets: Vec<JunkMeasureTarget> = []
+    let skipped_denied: u64 = 0
 
     for entry in entries {
         if is_cancelled(active_gen, gen) { break }
@@ -342,6 +398,10 @@ priv fn scan_dir_children_as_category(
             continue
         }
         let child = join_child(dir, entry.name)
+        if !is_trash && skip_tcc && is_tcc_protected_user_path(child, home) {
+            skipped_denied = skipped_denied.saturating_add(1)
+            continue
+        }
         let low_child = ascii_lower(normalize_lexical_path(child))
         if claimed.contains_str(low_child) {
             continue
@@ -355,31 +415,41 @@ priv fn scan_dir_children_as_category(
                 let sub_path = join_child(child, sub.name)
                 let low_sub = ascii_lower(normalize_lexical_path(sub_path))
                 if claimed.contains_str(low_sub) { continue }
-                let m = measure_path(sub_path, 25_000, 12u32, active_gen, gen)
-                if m.allocated_bytes >= 64_000 {
-                    items.push(JunkItem {
-                        name: "${entry.name}/${sub.name}",
-                        path: move sub_path,
-                        size_bytes: m.allocated_bytes,
-                        file_count: m.file_count,
-                        selected: default_selected,
-                        is_trash_entry: false,
-                        note: if m.truncated { "Partial count (large folder)" } else { "" },
-                    })
-                }
+                targets.push(JunkMeasureTarget {
+                    name: "${entry.name}/${sub.name}",
+                    path: move sub_path,
+                })
             }
             continue
         }
-        let m = measure_path(child, 25_000, 12u32, active_gen, gen)
-        if m.allocated_bytes >= 64_000 || is_trash {
+        targets.push(JunkMeasureTarget {
+            name: entry.name.clone(),
+            path: move child,
+        })
+    }
+
+    let scan_opts = ScanOpts { skip_tcc }
+    let measured = std.tasks.par_map_dynamic(targets.view_of(), 1u64) { tgt =>
+        let m = measure_path_opts(tgt.path, 25_000, 12u32, active_gen, gen, scan_opts)
+        JunkMeasureOut {
+            name: tgt.name.clone(),
+            path: tgt.path.clone(),
+            measure: m,
+        }
+    }
+
+    let items: Vec<JunkItem> = []
+    for res in move measured {
+        skipped_denied = skipped_denied.saturating_add(res.measure.skipped_denied)
+        if res.measure.allocated_bytes >= 64_000 || is_trash {
             items.push(JunkItem {
-                name: entry.name.clone(),
-                path: move child,
-                size_bytes: m.allocated_bytes,
-                file_count: m.file_count,
+                name: move res.name,
+                path: move res.path,
+                size_bytes: res.measure.allocated_bytes,
+                file_count: res.measure.file_count,
                 selected: default_selected,
                 is_trash_entry: is_trash,
-                note: if m.truncated { "Partial count (large folder)" } else { "" },
+                note: if res.measure.truncated { "Partial count (large folder)" } else { "" },
             })
         }
     }
@@ -394,47 +464,77 @@ priv fn scan_dir_children_as_category(
         total = total.saturating_add(it.size_bytes)
     }
 
-    JunkCategory {
-        id: meta.id,
-        title: meta.title,
-        subtitle: meta.subtitle,
-        badge: meta.badge,
-        risk: meta.risk,
-        items: move items,
-        total_bytes: total,
-    }
+    (
+        JunkCategory {
+            id: meta.id,
+            title: meta.title,
+            subtitle: meta.subtitle,
+            badge: meta.badge,
+            risk: meta.risk,
+            items: move items,
+            total_bytes: total,
+        },
+        skipped_denied,
+    )
 }
 
 priv fn scan_explicit_targets(
     move meta: CategoryMeta,
     targets: Vec<(str, str)>,
     default_selected: bool,
+    home: str,
     caches_dir: str,
+    skip_tcc: bool,
     mut claimed: std.SecureMap<str, bool>,
     mut claimed_parents: std.SecureMap<str, bool>,
     active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
     gen: u64,
-) -> JunkCategory needs { std.sys.Fs, MacSys } {
-    let items: Vec<JunkItem> = []
+) -> (JunkCategory, u64) needs { MacSys, std.tasks.Tasks } {
+    let existing: Vec<JunkMeasureTarget> = []
+    let skipped_denied: u64 = 0
 
     for t in targets {
         if is_cancelled(active_gen, gen) { break }
         let label = t.0
         let path = t.1
         register_claimed_path(path, caches_dir, mut claimed, mut claimed_parents)
+        if skip_tcc && is_tcc_protected_user_path(path, home) {
+            if lstat_path(path) is .Some(_) {
+                skipped_denied = skipped_denied.saturating_add(1)
+            }
+            continue
+        }
         if lstat_path(path) is .None {
             continue
         }
-        let m = measure_path(path, 40_000, 14u32, active_gen, gen)
-        if m.allocated_bytes > 0 {
+        existing.push(JunkMeasureTarget {
+            name: label.clone(),
+            path: path.clone(),
+        })
+    }
+
+    let scan_opts = ScanOpts { skip_tcc }
+    let measured = std.tasks.par_map_dynamic(existing.view_of(), 1u64) { tgt =>
+        let m = measure_path_opts(tgt.path, 40_000, 14u32, active_gen, gen, scan_opts)
+        JunkMeasureOut {
+            name: tgt.name.clone(),
+            path: tgt.path.clone(),
+            measure: m,
+        }
+    }
+
+    let items: Vec<JunkItem> = []
+    for res in move measured {
+        skipped_denied = skipped_denied.saturating_add(res.measure.skipped_denied)
+        if res.measure.allocated_bytes > 0 {
             items.push(JunkItem {
-                name: label.clone(),
-                path: path.clone(),
-                size_bytes: m.allocated_bytes,
-                file_count: m.file_count,
+                name: move res.name,
+                path: move res.path,
+                size_bytes: res.measure.allocated_bytes,
+                file_count: res.measure.file_count,
                 selected: default_selected,
                 is_trash_entry: false,
-                note: if m.truncated { "Partial count (large cache)" } else { "" },
+                note: if res.measure.truncated { "Partial count (large cache)" } else { "" },
             })
         }
     }
@@ -445,13 +545,16 @@ priv fn scan_explicit_targets(
         total = total.saturating_add(it.size_bytes)
     }
 
-    JunkCategory {
-        id: meta.id,
-        title: meta.title,
-        subtitle: meta.subtitle,
-        badge: meta.badge,
-        risk: meta.risk,
-        items: move items,
-        total_bytes: total,
-    }
+    (
+        JunkCategory {
+            id: meta.id,
+            title: meta.title,
+            subtitle: meta.subtitle,
+            badge: meta.badge,
+            risk: meta.risk,
+            items: move items,
+            total_bytes: total,
+        },
+        skipped_denied,
+    )
 }

@@ -8,6 +8,7 @@
 #import <IOKit/ps/IOPSKeys.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <libproc.h>
 #include <mach/mach.h>
 #include <mach/mach_host.h>
@@ -15,20 +16,50 @@
 #include <mach/processor_info.h>
 #include <limits.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <sys/attr.h>
 #include <sys/mount.h>
 #include <sys/proc_info.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <sys/vnode.h>
 #include <time.h>
 #include <unistd.h>
 
 #ifndef SF_DATALESS
 #define SF_DATALESS 0x40000000
 #endif
+
+#define BC_SCAN_SKIP_TCC           1u
+#define BC_SCAN_SKIP_CLOUD         2u
+#define BC_SCAN_SKIP_PACKAGES      4u
+#define BC_SCAN_INCLUDE_INSTALLERS 8u
+
+typedef struct {
+    uint64_t allocated_bytes;
+    uint64_t logical_bytes;
+    uint64_t file_count;
+    uint64_t dir_count;
+    uint64_t skipped_denied;
+    uint8_t truncated;
+    uint8_t _pad[7];
+} BcTreeMeasure;
+
+static _Atomic uint64_t g_bc_cancel_gen = 0;
+
+void bc_set_cancel_gen(uint64_t gen) {
+    atomic_store_explicit(&g_bc_cancel_gen, gen, memory_order_relaxed);
+}
+
+static inline int bc_is_gen_cancelled(uint64_t expected_gen) {
+    return expected_gen != 0 &&
+        atomic_load_explicit(&g_bc_cancel_gen, memory_order_relaxed) != expected_gen;
+}
 
 typedef struct {
     uint64_t total_bytes;
@@ -783,5 +814,743 @@ int32_t bc_list_processes(uint8_t *out_buf, size_t out_cap, uint32_t max_items) 
 
     free(rows);
     free(pids);
+    return (int32_t)pos;
+}
+
+// ============================================================================
+// Fast APFS Batch Directory Engine (`getattrlistbulk` with exFAT/readdir fallback)
+// ============================================================================
+
+typedef struct {
+    char *path;
+    uint32_t depth;
+} BcDirStackItem;
+
+typedef struct {
+    BcDirStackItem *items;
+    size_t len;
+    size_t cap;
+} BcDirStack;
+
+static int bc_stack_push(BcDirStack *st, char *owned_path, uint32_t depth) {
+    if (!owned_path) return -1;
+    if (st->len == st->cap) {
+        size_t next_cap = st->cap == 0 ? 64 : st->cap * 2;
+        BcDirStackItem *grown = (BcDirStackItem *)realloc(st->items, next_cap * sizeof(BcDirStackItem));
+        if (!grown) {
+            free(owned_path);
+            return -1;
+        }
+        st->items = grown;
+        st->cap = next_cap;
+    }
+    st->items[st->len].path = owned_path;
+    st->items[st->len].depth = depth;
+    st->len++;
+    return 0;
+}
+
+static void bc_stack_free(BcDirStack *st) {
+    if (!st) return;
+    for (size_t i = 0; i < st->len; ++i) {
+        free(st->items[i].path);
+    }
+    free(st->items);
+    st->items = NULL;
+    st->len = 0;
+    st->cap = 0;
+}
+
+static char *bc_join_cpath(const char *dir, const char *name, size_t name_len) {
+    size_t dlen = strlen(dir);
+    int need_slash = (dlen > 0 && dir[dlen - 1] != '/');
+    size_t total = dlen + (need_slash ? 1 : 0) + name_len;
+    char *out = (char *)malloc(total + 1);
+    if (!out) return NULL;
+    memcpy(out, dir, dlen);
+    size_t pos = dlen;
+    if (need_slash) out[pos++] = '/';
+    memcpy(out + pos, name, name_len);
+    out[pos + name_len] = '\0';
+    return out;
+}
+
+static int bc_ends_with_ci(const char *s, size_t slen, const char *suffix) {
+    size_t suflen = strlen(suffix);
+    if (slen < suflen) return 0;
+    return strncasecmp(s + (slen - suflen), suffix, suflen) == 0;
+}
+
+static int bc_is_installer_cstr(const char *name, size_t len) {
+    return bc_ends_with_ci(name, len, ".dmg")
+        || bc_ends_with_ci(name, len, ".pkg")
+        || bc_ends_with_ci(name, len, ".iso")
+        || bc_ends_with_ci(name, len, ".xip");
+}
+
+static int bc_is_package_skip_dir(const char *name, size_t len) {
+    if (len == 4 && strcmp(name, ".git") == 0) return 1;
+    if (len == 12 && strcmp(name, "node_modules") == 0) return 1;
+    if (len == 6 && strcmp(name, ".Trash") == 0) return 1;
+    if (len == 7 && strcmp(name, "Library") == 0) return 1;
+    if (len == 12 && strcasecmp(name, "CloudStorage") == 0) return 1;
+    if (len == 16 && strcasecmp(name, "Mobile Documents") == 0) return 1;
+    return bc_ends_with_ci(name, len, ".photoslibrary")
+        || bc_ends_with_ci(name, len, ".app")
+        || bc_ends_with_ci(name, len, ".framework")
+        || bc_ends_with_ci(name, len, ".xcodeproj")
+        || bc_ends_with_ci(name, len, ".xcarchive")
+        || bc_ends_with_ci(name, len, ".vmwarevm")
+        || bc_ends_with_ci(name, len, ".utm");
+}
+
+static const char *bc_home_rel_suffix(const char *path, const char *home, size_t home_len) {
+    if (!path || !home || home_len == 0) return NULL;
+    if (strncasecmp(path, home, home_len) != 0) return NULL;
+    if (path[home_len] != '/') return NULL;
+    return path + home_len + 1;
+}
+
+static int bc_is_cloud_rel(const char *rel) {
+    if (!rel) return 0;
+    return strcasecmp(rel, "Library/CloudStorage") == 0
+        || strncasecmp(rel, "Library/CloudStorage/", 21) == 0
+        || strcasecmp(rel, "Library/Mobile Documents") == 0
+        || strncasecmp(rel, "Library/Mobile Documents/", 25) == 0;
+}
+
+static int bc_is_tcc_rel(const char *rel) {
+    if (!rel) return 0;
+    static const char * const kProtected[] = {
+        "Library/Containers",
+        "Library/Group Containers",
+        "Library/Safari",
+        "Library/Mail",
+        "Library/Messages",
+        "Library/Calendars",
+        "Library/Cookies",
+        "Library/HomeKit",
+        "Library/IdentityServices",
+        "Library/Photos",
+        "Library/PersonalizationPortrait",
+        "Library/Suggestions",
+        "Library/Metadata/CoreSpotlight",
+        "Library/Accounts",
+        "Library/Application Support/AddressBook",
+        "Library/Application Support/CallHistoryDB",
+        "Library/Application Support/CloudDocs",
+        "Library/Application Support/MobileSync",
+        ".Trash",
+    };
+    for (size_t i = 0; i < sizeof(kProtected) / sizeof(kProtected[0]); ++i) {
+        size_t plen = strlen(kProtected[i]);
+        if (strncasecmp(rel, kProtected[i], plen) == 0
+            && (rel[plen] == '\0' || rel[plen] == '/'))
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int bc_should_skip_child_dir(
+    const char *child_path,
+    const char *name,
+    size_t name_len,
+    const char *home,
+    size_t home_len,
+    uint32_t flags,
+    int *out_is_tcc
+) {
+    if (out_is_tcc) *out_is_tcc = 0;
+    if ((flags & BC_SCAN_SKIP_PACKAGES) && bc_is_package_skip_dir(name, name_len)) {
+        return 1;
+    }
+    const char *rel = bc_home_rel_suffix(child_path, home, home_len);
+    if (!rel) return 0;
+    if ((flags & BC_SCAN_SKIP_CLOUD) && bc_is_cloud_rel(rel)) {
+        return 1;
+    }
+    if ((flags & BC_SCAN_SKIP_TCC) && bc_is_tcc_rel(rel)) {
+        if (out_is_tcc) *out_is_tcc = 1;
+        return 1;
+    }
+    return 0;
+}
+
+static void bc_get_home_cstr(char *buf, size_t cap) {
+    if (!buf || cap == 0) return;
+    buf[0] = '\0';
+    const char *env = getenv("HOME");
+    if (env && env[0] == '/') {
+        snprintf(buf, cap, "%s", env);
+        size_t n = strlen(buf);
+        while (n > 1 && buf[n - 1] == '/') buf[--n] = '\0';
+        return;
+    }
+    @autoreleasepool {
+        NSString *home = NSHomeDirectory();
+        if (home) {
+            const char *u = [home UTF8String];
+            if (u) snprintf(buf, cap, "%s", u);
+        }
+    }
+    size_t n = strlen(buf);
+    while (n > 1 && buf[n - 1] == '/') buf[--n] = '\0';
+}
+
+int32_t bc_measure_tree(
+    const uint8_t *root_ptr,
+    size_t root_len,
+    uint64_t max_entries,
+    uint32_t max_depth,
+    uint64_t expected_gen,
+    uint32_t flags,
+    BcTreeMeasure *out
+) {
+    if (!out) return -1;
+    memset(out, 0, sizeof(*out));
+
+    char cpath[2048];
+    if (bc_to_cpath(root_ptr, root_len, cpath, sizeof(cpath)) != 0) return -1;
+
+    struct stat root_st;
+    if (lstat(cpath, &root_st) != 0) {
+        if (errno == EACCES || errno == EPERM) {
+            out->skipped_denied = 1;
+            return 0;
+        }
+        return -1;
+    }
+
+    uint64_t root_logical = root_st.st_size > 0 ? (uint64_t)root_st.st_size : 0ULL;
+    uint64_t root_alloc = (uint64_t)root_st.st_blocks * 512ULL;
+    if (S_ISLNK(root_st.st_mode)) {
+        out->allocated_bytes = root_alloc;
+        out->logical_bytes = root_logical;
+        out->file_count = 1;
+        return 0;
+    }
+    if (S_ISREG(root_st.st_mode)) {
+        int dataless = ((root_st.st_flags & SF_DATALESS) != 0) || (root_alloc == 0 && root_logical > 0);
+        out->allocated_bytes = dataless ? 0ULL : root_alloc;
+        out->logical_bytes = root_logical;
+        out->file_count = 1;
+        return 0;
+    }
+    if (!S_ISDIR(root_st.st_mode)) {
+        out->file_count = 1;
+        return 0;
+    }
+
+    char home_buf[1024];
+    bc_get_home_cstr(home_buf, sizeof(home_buf));
+    size_t home_len = strlen(home_buf);
+
+    uint8_t *bulk_buf = (uint8_t *)malloc(65536);
+    if (!bulk_buf) return -1;
+
+    BcDirStack stack = {0};
+    char *root_dup = strdup(cpath);
+    if (bc_stack_push(&stack, root_dup, 0u) != 0) {
+        free(bulk_buf);
+        return -1;
+    }
+
+    struct attrlist al;
+    memset(&al, 0, sizeof(al));
+    al.bitmapcount = ATTR_BIT_MAP_COUNT;
+    al.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_ERROR | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE | ATTR_CMN_FLAGS;
+    al.dirattr = ATTR_DIR_MOUNTSTATUS;
+    al.fileattr = ATTR_FILE_ALLOCSIZE | ATTR_FILE_DATALENGTH;
+
+    uint64_t visited = 0;
+
+    while (stack.len > 0) {
+        if (bc_is_gen_cancelled(expected_gen)) {
+            out->truncated = 1;
+            break;
+        }
+        if (visited >= max_entries) {
+            out->truncated = 1;
+            break;
+        }
+
+        BcDirStackItem cur = stack.items[--stack.len];
+        out->dir_count++;
+
+        int dirfd = open(cur.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK);
+        if (dirfd < 0) {
+            if (errno == EACCES || errno == EPERM) {
+                out->skipped_denied++;
+            }
+            free(cur.path);
+            continue;
+        }
+
+        if (cur.depth > 0) {
+            struct statfs sfs;
+            if (fstatfs(dirfd, &sfs) == 0 && (sfs.f_flags & MNT_LOCAL) == 0) {
+                close(dirfd);
+                free(cur.path);
+                continue;
+            }
+        }
+
+        int use_fallback = 0;
+        for (;;) {
+            if (bc_is_gen_cancelled(expected_gen) || visited >= max_entries) {
+                out->truncated = 1;
+                break;
+            }
+
+            int retcount = getattrlistbulk(dirfd, &al, bulk_buf, 65536, 0);
+            if (retcount < 0) {
+                if (errno == EACCES || errno == EPERM) {
+                    out->skipped_denied++;
+                } else if (errno == ENOTSUP || errno == EINVAL) {
+                    use_fallback = 1;
+                }
+                break;
+            }
+            if (retcount == 0) {
+                break;
+            }
+
+            const uint8_t *entry_start = bulk_buf;
+            const uint8_t *buf_end = bulk_buf + 65536;
+
+            for (int i = 0; i < retcount; ++i) {
+                if (visited >= max_entries) {
+                    out->truncated = 1;
+                    break;
+                }
+                if (entry_start + sizeof(uint32_t) + sizeof(attribute_set_t) > buf_end) {
+                    break;
+                }
+
+                uint32_t entry_len = 0;
+                memcpy(&entry_len, entry_start, sizeof(entry_len));
+                if (entry_len < sizeof(uint32_t) + sizeof(attribute_set_t) || entry_start + entry_len > buf_end) {
+                    break;
+                }
+
+                const uint8_t *entry_end = entry_start + entry_len;
+                const uint8_t *field = entry_start + sizeof(uint32_t);
+                entry_start += entry_len;
+
+                attribute_set_t ret;
+                memcpy(&ret, field, sizeof(ret));
+                field += sizeof(ret);
+
+                uint32_t entry_err = 0;
+                if (ret.commonattr & ATTR_CMN_ERROR) {
+                    if (field + sizeof(uint32_t) > entry_end) continue;
+                    memcpy(&entry_err, field, sizeof(entry_err));
+                    field += sizeof(uint32_t);
+                    if (entry_err != 0) {
+                        if (entry_err == EACCES || entry_err == EPERM) {
+                            out->skipped_denied++;
+                        }
+                        continue;
+                    }
+                }
+
+                const char *name = NULL;
+                size_t name_len = 0;
+                if (ret.commonattr & ATTR_CMN_NAME) {
+                    if (field + sizeof(attrreference_t) > entry_end) continue;
+                    const uint8_t *name_field = field;
+                    attrreference_t nref;
+                    memcpy(&nref, field, sizeof(nref));
+                    field += sizeof(attrreference_t);
+                    if (nref.attr_dataoffset >= 0 && nref.attr_length > 0) {
+                        const uint8_t *nptr = name_field + nref.attr_dataoffset;
+                        if (nptr >= entry_end - entry_len && nptr + nref.attr_length <= entry_end) {
+                            name = (const char *)nptr;
+                            name_len = strnlen(name, (size_t)nref.attr_length);
+                        }
+                    }
+                }
+
+                fsobj_type_t obj_type = VNON;
+                if (ret.commonattr & ATTR_CMN_OBJTYPE) {
+                    if (field + sizeof(obj_type) > entry_end) continue;
+                    memcpy(&obj_type, field, sizeof(obj_type));
+                    field += sizeof(obj_type);
+                }
+
+                uint32_t cmn_flags = 0;
+                if (ret.commonattr & ATTR_CMN_FLAGS) {
+                    if (field + sizeof(cmn_flags) > entry_end) continue;
+                    memcpy(&cmn_flags, field, sizeof(cmn_flags));
+                    field += sizeof(cmn_flags);
+                }
+
+                uint32_t mnt_status = 0;
+                if (ret.dirattr & ATTR_DIR_MOUNTSTATUS) {
+                    if (field + sizeof(mnt_status) > entry_end) continue;
+                    memcpy(&mnt_status, field, sizeof(mnt_status));
+                    field += sizeof(mnt_status);
+                }
+
+                off_t alloc_size = 0;
+                int has_alloc = 0;
+                if (ret.fileattr & ATTR_FILE_ALLOCSIZE) {
+                    if (field + sizeof(alloc_size) > entry_end) continue;
+                    memcpy(&alloc_size, field, sizeof(alloc_size));
+                    field += sizeof(alloc_size);
+                    has_alloc = 1;
+                }
+
+                off_t data_len = 0;
+                if (ret.fileattr & ATTR_FILE_DATALENGTH) {
+                    if (field + sizeof(data_len) > entry_end) continue;
+                    memcpy(&data_len, field, sizeof(data_len));
+                    field += sizeof(data_len);
+                }
+
+                if (!name || name_len == 0) continue;
+                if ((name_len == 1 && name[0] == '.') || (name_len == 2 && name[0] == '.' && name[1] == '.')) {
+                    continue;
+                }
+
+                visited++;
+
+                if (obj_type == VDIR) {
+                    if ((mnt_status & (DIR_MNTSTATUS_MNTPOINT | DIR_MNTSTATUS_TRIGGER)) != 0) {
+                        continue;
+                    }
+                    if (cur.depth < max_depth) {
+                        char *child = bc_join_cpath(cur.path, name, name_len);
+                        if (!child) continue;
+                        int is_tcc = 0;
+                        if (bc_should_skip_child_dir(child, name, name_len, home_buf, home_len, flags, &is_tcc)) {
+                            if (is_tcc) out->skipped_denied++;
+                            free(child);
+                            continue;
+                        }
+                        if (bc_stack_push(&stack, child, cur.depth + 1u) != 0) {
+                            out->truncated = 1;
+                            break;
+                        }
+                    }
+                } else if (obj_type == VREG) {
+                    uint64_t logical = data_len > 0 ? (uint64_t)data_len : 0ULL;
+                    uint64_t alloc = (has_alloc && alloc_size > 0) ? (uint64_t)alloc_size : (has_alloc ? 0ULL : logical);
+                    int dataless = ((cmn_flags & SF_DATALESS) != 0) || (alloc == 0 && logical > 0);
+                    if (!dataless) {
+                        out->allocated_bytes += alloc;
+                    }
+                    out->logical_bytes += logical;
+                    out->file_count++;
+                } else {
+                    out->file_count++;
+                }
+            }
+        }
+
+        if (use_fallback) {
+            DIR *d = fdopendir(dirfd);
+            if (d) {
+                struct dirent *ent = NULL;
+                while ((ent = readdir(d)) != NULL) {
+                    if (bc_is_gen_cancelled(expected_gen) || visited >= max_entries) {
+                        out->truncated = 1;
+                        break;
+                    }
+                    if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+                    visited++;
+                    struct stat st;
+                    if (fstatat(dirfd, ent->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+                        if (errno == EACCES || errno == EPERM) out->skipped_denied++;
+                        continue;
+                    }
+                    if (S_ISDIR(st.st_mode)) {
+                        if (cur.depth < max_depth) {
+                            size_t nlen = strlen(ent->d_name);
+                            char *child = bc_join_cpath(cur.path, ent->d_name, nlen);
+                            if (!child) continue;
+                            int is_tcc = 0;
+                            if (bc_should_skip_child_dir(child, ent->d_name, nlen, home_buf, home_len, flags, &is_tcc)) {
+                                if (is_tcc) out->skipped_denied++;
+                                free(child);
+                                continue;
+                            }
+                            if (bc_stack_push(&stack, child, cur.depth + 1u) != 0) {
+                                out->truncated = 1;
+                                break;
+                            }
+                        }
+                    } else if (S_ISREG(st.st_mode)) {
+                        uint64_t logical = st.st_size > 0 ? (uint64_t)st.st_size : 0ULL;
+                        uint64_t alloc = (uint64_t)st.st_blocks * 512ULL;
+                        int dataless = ((st.st_flags & SF_DATALESS) != 0) || (alloc == 0 && logical > 0);
+                        if (!dataless) out->allocated_bytes += alloc;
+                        out->logical_bytes += logical;
+                        out->file_count++;
+                    } else {
+                        out->file_count++;
+                    }
+                }
+                closedir(d);
+                dirfd = -1;
+            }
+        }
+
+        if (dirfd >= 0) close(dirfd);
+        free(cur.path);
+    }
+
+    bc_stack_free(&stack);
+    free(bulk_buf);
+    return 0;
+}
+
+int32_t bc_collect_files(
+    const uint8_t *root_ptr,
+    size_t root_len,
+    uint64_t min_bytes,
+    uint64_t max_entries,
+    uint32_t max_depth,
+    uint64_t expected_gen,
+    uint32_t flags,
+    uint8_t *out_buf,
+    size_t out_cap,
+    uint64_t *out_skipped_denied
+) {
+    if (out_skipped_denied) *out_skipped_denied = 0;
+    if (!out_buf || out_cap == 0) return -1;
+
+    char cpath[2048];
+    if (bc_to_cpath(root_ptr, root_len, cpath, sizeof(cpath)) != 0) return -1;
+
+    struct stat root_st;
+    if (lstat(cpath, &root_st) != 0) {
+        if ((errno == EACCES || errno == EPERM) && out_skipped_denied) {
+            *out_skipped_denied = 1;
+            return 0;
+        }
+        return -1;
+    }
+    if (!S_ISDIR(root_st.st_mode)) return 0;
+
+    char home_buf[1024];
+    bc_get_home_cstr(home_buf, sizeof(home_buf));
+    size_t home_len = strlen(home_buf);
+
+    uint8_t *bulk_buf = (uint8_t *)malloc(65536);
+    if (!bulk_buf) return -1;
+
+    BcDirStack stack = {0};
+    char *root_dup = strdup(cpath);
+    if (bc_stack_push(&stack, root_dup, 0u) != 0) {
+        free(bulk_buf);
+        return -1;
+    }
+
+    struct attrlist al;
+    memset(&al, 0, sizeof(al));
+    al.bitmapcount = ATTR_BIT_MAP_COUNT;
+    al.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_ERROR | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE | ATTR_CMN_MODTIME | ATTR_CMN_FLAGS;
+    al.dirattr = ATTR_DIR_MOUNTSTATUS;
+    al.fileattr = ATTR_FILE_ALLOCSIZE | ATTR_FILE_DATALENGTH;
+
+    size_t pos = 0;
+    uint64_t visited = 0;
+    uint64_t denied = 0;
+    int include_installers = (flags & BC_SCAN_INCLUDE_INSTALLERS) != 0;
+
+    while (stack.len > 0) {
+        if (bc_is_gen_cancelled(expected_gen) || visited >= max_entries) {
+            break;
+        }
+
+        BcDirStackItem cur = stack.items[--stack.len];
+        int dirfd = open(cur.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK);
+        if (dirfd < 0) {
+            if (errno == EACCES || errno == EPERM) denied++;
+            free(cur.path);
+            continue;
+        }
+
+        if (cur.depth > 0) {
+            struct statfs sfs;
+            if (fstatfs(dirfd, &sfs) == 0 && (sfs.f_flags & MNT_LOCAL) == 0) {
+                close(dirfd);
+                free(cur.path);
+                continue;
+            }
+        }
+
+        int out_full = 0;
+        for (;;) {
+            if (bc_is_gen_cancelled(expected_gen) || visited >= max_entries || out_full) {
+                break;
+            }
+            int retcount = getattrlistbulk(dirfd, &al, bulk_buf, 65536, 0);
+            if (retcount < 0) {
+                if (errno == EACCES || errno == EPERM) denied++;
+                break;
+            }
+            if (retcount == 0) break;
+
+            const uint8_t *entry_start = bulk_buf;
+            const uint8_t *buf_end = bulk_buf + 65536;
+
+            for (int i = 0; i < retcount; ++i) {
+                if (visited >= max_entries || out_full) break;
+                if (entry_start + sizeof(uint32_t) + sizeof(attribute_set_t) > buf_end) break;
+
+                uint32_t entry_len = 0;
+                memcpy(&entry_len, entry_start, sizeof(entry_len));
+                if (entry_len < sizeof(uint32_t) + sizeof(attribute_set_t) || entry_start + entry_len > buf_end) break;
+
+                const uint8_t *entry_end = entry_start + entry_len;
+                const uint8_t *field = entry_start + sizeof(uint32_t);
+                entry_start += entry_len;
+
+                attribute_set_t ret;
+                memcpy(&ret, field, sizeof(ret));
+                field += sizeof(ret);
+
+                if (ret.commonattr & ATTR_CMN_ERROR) {
+                    if (field + sizeof(uint32_t) > entry_end) continue;
+                    uint32_t entry_err = 0;
+                    memcpy(&entry_err, field, sizeof(entry_err));
+                    field += sizeof(uint32_t);
+                    if (entry_err != 0) {
+                        if (entry_err == EACCES || entry_err == EPERM) denied++;
+                        continue;
+                    }
+                }
+
+                const char *name = NULL;
+                size_t name_len = 0;
+                if (ret.commonattr & ATTR_CMN_NAME) {
+                    if (field + sizeof(attrreference_t) > entry_end) continue;
+                    const uint8_t *name_field = field;
+                    attrreference_t nref;
+                    memcpy(&nref, field, sizeof(nref));
+                    field += sizeof(attrreference_t);
+                    if (nref.attr_dataoffset >= 0 && nref.attr_length > 0) {
+                        const uint8_t *nptr = name_field + nref.attr_dataoffset;
+                        if (nptr >= entry_end - entry_len && nptr + nref.attr_length <= entry_end) {
+                            name = (const char *)nptr;
+                            name_len = strnlen(name, (size_t)nref.attr_length);
+                        }
+                    }
+                }
+
+                fsobj_type_t obj_type = VNON;
+                if (ret.commonattr & ATTR_CMN_OBJTYPE) {
+                    if (field + sizeof(obj_type) > entry_end) continue;
+                    memcpy(&obj_type, field, sizeof(obj_type));
+                    field += sizeof(obj_type);
+                }
+
+                struct timespec mtime = {0, 0};
+                if (ret.commonattr & ATTR_CMN_MODTIME) {
+                    if (field + sizeof(mtime) > entry_end) continue;
+                    memcpy(&mtime, field, sizeof(mtime));
+                    field += sizeof(mtime);
+                }
+
+                uint32_t cmn_flags = 0;
+                if (ret.commonattr & ATTR_CMN_FLAGS) {
+                    if (field + sizeof(cmn_flags) > entry_end) continue;
+                    memcpy(&cmn_flags, field, sizeof(cmn_flags));
+                    field += sizeof(cmn_flags);
+                }
+
+                uint32_t mnt_status = 0;
+                if (ret.dirattr & ATTR_DIR_MOUNTSTATUS) {
+                    if (field + sizeof(mnt_status) > entry_end) continue;
+                    memcpy(&mnt_status, field, sizeof(mnt_status));
+                    field += sizeof(mnt_status);
+                }
+
+                off_t alloc_size = 0;
+                int has_alloc = 0;
+                if (ret.fileattr & ATTR_FILE_ALLOCSIZE) {
+                    if (field + sizeof(alloc_size) > entry_end) continue;
+                    memcpy(&alloc_size, field, sizeof(alloc_size));
+                    field += sizeof(alloc_size);
+                    has_alloc = 1;
+                }
+
+                off_t data_len = 0;
+                if (ret.fileattr & ATTR_FILE_DATALENGTH) {
+                    if (field + sizeof(data_len) > entry_end) continue;
+                    memcpy(&data_len, field, sizeof(data_len));
+                    field += sizeof(data_len);
+                }
+
+                if (!name || name_len == 0) continue;
+                if ((name_len == 1 && name[0] == '.') || (name_len == 2 && name[0] == '.' && name[1] == '.')) continue;
+
+                visited++;
+
+                if (obj_type == VDIR) {
+                    if ((mnt_status & (DIR_MNTSTATUS_MNTPOINT | DIR_MNTSTATUS_TRIGGER)) != 0) continue;
+                    if (cur.depth < max_depth) {
+                        char *child = bc_join_cpath(cur.path, name, name_len);
+                        if (!child) continue;
+                        int is_tcc = 0;
+                        if (bc_should_skip_child_dir(child, name, name_len, home_buf, home_len, flags, &is_tcc)) {
+                            if (is_tcc) denied++;
+                            free(child);
+                            continue;
+                        }
+                        if (bc_stack_push(&stack, child, cur.depth + 1u) != 0) {
+                            break;
+                        }
+                    }
+                } else if (obj_type == VREG) {
+                    uint64_t logical = data_len > 0 ? (uint64_t)data_len : 0ULL;
+                    uint64_t alloc = (has_alloc && alloc_size > 0) ? (uint64_t)alloc_size : (has_alloc ? 0ULL : logical);
+                    int dataless = ((cmn_flags & SF_DATALESS) != 0) || (alloc == 0 && logical > 0);
+                    if (dataless || alloc == 0) continue;
+
+                    int is_match = (logical >= min_bytes) || (include_installers && logical >= 1ULL && bc_is_installer_cstr(name, name_len));
+                    if (!is_match) continue;
+
+                    char *child = bc_join_cpath(cur.path, name, name_len);
+                    if (!child) continue;
+                    char numbuf[96];
+                    uint64_t mtime_secs = mtime.tv_sec > 0 ? (uint64_t)mtime.tv_sec : 0ULL;
+                    snprintf(
+                        numbuf,
+                        sizeof(numbuf),
+                        "%llu\t%llu\t%llu\t",
+                        (unsigned long long)alloc,
+                        (unsigned long long)logical,
+                        (unsigned long long)mtime_secs
+                    );
+                    size_t child_len = strlen(child);
+                    size_t needed = strlen(numbuf) + name_len + 1 + child_len + 1;
+                    if (pos + needed > out_cap) {
+                        free(child);
+                        out_full = 1;
+                        break;
+                    }
+                    bc_append_raw(out_buf, out_cap, &pos, numbuf);
+                    bc_append_sanitized(out_buf, out_cap, &pos, name);
+                    bc_append_byte(out_buf, out_cap, &pos, '\t');
+                    bc_append_sanitized(out_buf, out_cap, &pos, child);
+                    bc_append_byte(out_buf, out_cap, &pos, '\n');
+                    free(child);
+                }
+            }
+        }
+
+        close(dirfd);
+        free(cur.path);
+        if (out_full) break;
+    }
+
+    if (out_skipped_denied) *out_skipped_denied = denied;
+    bc_stack_free(&stack);
+    free(bulk_buf);
     return (int32_t)pos;
 }

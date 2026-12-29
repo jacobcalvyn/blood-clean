@@ -9,14 +9,20 @@ pub fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
     v.row("sidebar_wrap", ui.Box { w: .Fixed { pt: 232.0f32 }, h: .Fill, gap: 0.0f32 }) { mut v =>
         v.col("sidebar", ui.Box { w: .Fill, h: .Fill, gap: SP_3, style: sidebar_st }) { mut v =>
-            // Brand Lockup + 28x28pt Appearance Switcher (Sun / Moon)
+            // Brand Lockup + 28x28pt Theme Style (Blood / Aqua) & Appearance (Sun / Moon) Switchers
             v.row("brand", ui.Box { w: .Fill, gap: SP_2, align: .Center, pad: ui.Insets.xy(SP_2, 0.0f32) }) { mut v =>
                 draw_brand_mark(mut v, "brand_ic", p)
                 let t_st = st_title(mut v, p, FS_MD)
                 v.text_box("brand_t", "Blood Clean", .Fill, .Hug, t_st)
 
-                let sym = if p.dark { "sun.max.fill" } else { "moon.fill" }
-                draw_icon_button(mut v, "th_sw", p, sym, Msg.ToggleTheme)
+                v.row("th_ctrls", ui.Box { w: .Hug, gap: SP_1, align: .Center }) { mut v =>
+                    let style_sym = if s.theme_style is .Blood { "drop.fill" } else { "drop" }
+                    let style_tint = if s.theme_style is .Blood { p.accent } else { p.ink_primary }
+                    draw_icon_button_tinted(mut v, "th_style", p, style_sym, style_tint, Msg.ToggleThemeStyle)
+
+                    let sym = if p.dark { "sun.max.fill" } else { "moon.fill" }
+                    draw_icon_button(mut v, "th_sw", p, sym, Msg.ToggleTheme)
+                }
             }
 
             // Primary Source List Navigation (native macOS sentence-case section header)

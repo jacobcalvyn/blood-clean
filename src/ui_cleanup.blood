@@ -205,7 +205,13 @@ pub fn draw_cleanup(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 let sel_st = st_mono(mut v, FS_BASE, p.ink_primary)
                 let meta_st = st_muted(mut v, p, FS_SM)
                 v.text_box("sel", "Selected: ${format_bytes(s.junk.selected_bytes)}", .Hug, .Hug, sel_st)
-                v.text_box("meta", "Total ${format_bytes(s.junk.total_bytes)} · ${format_item_count(s.junk.item_count)} · ${format_duration_ms(s.junk.elapsed_ms)}", .Hug, .Hug, meta_st)
+                let base_meta = "Total ${format_bytes(s.junk.total_bytes)} · ${format_item_count(s.junk.item_count)} · ${format_duration_ms(s.junk.elapsed_ms)}"
+                let meta_txt = if s.junk.skipped_denied > 0 {
+                    "$base_meta · ${format_plural(s.junk.skipped_denied, "protected folder", "protected folders")} skipped"
+                } else {
+                    base_meta
+                }
+                v.text_box("meta", meta_txt, .Hug, .Hug, meta_st)
             }
             if s.junk.selected_bytes > 0 {
                 let lbl = if s.dry_run {

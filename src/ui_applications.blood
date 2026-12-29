@@ -14,7 +14,12 @@ pub fn draw_applications(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     let sub = st_muted(mut v, p, FS_SM)
                     v.text_box("h", "Applications", .Hug, .Hug, h)
                     let line = if s.has_apps_scan {
-                        "${s.apps.apps.len()} installed (${format_bytes(s.apps.total_apps_bytes)}) · ${s.apps.universal_count} Universal (${format_bytes(s.apps.total_universal_x86_bytes)} Intel) · ${format_bytes(s.apps.total_leftovers_bytes)} leftovers"
+                        let base = "${s.apps.apps.len()} installed (${format_bytes(s.apps.total_apps_bytes)}) · ${s.apps.universal_count} Universal (${format_bytes(s.apps.total_universal_x86_bytes)} Intel) · ${format_bytes(s.apps.total_leftovers_bytes)} leftovers"
+                        if s.apps.skipped_restricted > 0 {
+                            "$base · ${format_plural(s.apps.skipped_restricted, "container", "containers")} require Full Disk Access"
+                        } else {
+                            base
+                        }
                     } else {
                         "Uninstall apps with their ~/Library files and check architecture"
                     }

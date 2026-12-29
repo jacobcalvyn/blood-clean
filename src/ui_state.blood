@@ -44,6 +44,7 @@ pub enum Msg {
     SelectTab { tab: NavTab }
     ToggleDryRun
     ToggleTheme
+    ToggleThemeStyle
     OpenFullDiskAccess
     RefreshPermissions
     TickTelemetry
@@ -106,6 +107,7 @@ pub struct AppState {
     pub macos_info: str
     pub full_disk_access: bool = false
     pub dry_run: bool = true
+    pub theme_style: ThemeStyle = .Blood
     pub dark_mode: bool = false
 
     pub tab: NavTab = .SmartCare
@@ -133,6 +135,7 @@ pub struct AppState {
     pub selected_junk_cat: u64 = 0
 
     pub space: SpaceLensSnapshot = SpaceLensSnapshot { root_path: "" }
+    pub space_cache: Vec<SpaceLensSnapshot> = []
     pub has_space_scan: bool = false
     pub selected_space_idx: Option<u64> = .None
 
@@ -182,4 +185,38 @@ pub fn AppState.push_audit(mut s: AppState, move rec: CleanRecord) {
         s.audit_log.truncate(24)
         s.audit_log.reverse()
     }
+}
+
+pub fn AppState.cache_space_snapshot(mut s: AppState, snap: SpaceLensSnapshot) {
+    let key = ascii_lower(normalize_lexical_path(snap.root_path))
+    if key.is_empty() { return }
+    let kept: Vec<SpaceLensSnapshot> = []
+    let prev = std.mem.take(mut s.space_cache)
+    for item in move prev {
+        if ascii_lower(normalize_lexical_path(item.root_path)) != key {
+            kept.push(move item)
+        }
+    }
+    kept.push(snap.clone())
+    if kept.len() > 16 {
+        kept.reverse()
+        kept.truncate(16)
+        kept.reverse()
+    }
+    s.space_cache = move kept
+}
+
+pub fn AppState.lookup_space_cache(s: AppState, dir: str) -> Option<SpaceLensSnapshot> {
+    let key = ascii_lower(normalize_lexical_path(dir))
+    if key.is_empty() { return .None }
+    for item in s.space_cache {
+        if ascii_lower(normalize_lexical_path(item.root_path)) == key {
+            return .Some(item.clone())
+        }
+    }
+    .None
+}
+
+pub fn AppState.invalidate_space_cache(mut s: AppState) {
+    s.space_cache.clear()
 }

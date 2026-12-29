@@ -1,4 +1,4 @@
-/// Module 3 View: Space Lens — DaisyDisk-inspired concentric Sunburst Ring & Finder explorer.
+/// Module 3 View: Space Lens — Concentric sunburst ring & Finder folder explorer.
 namespace blood_clean
 
 pub fn draw_space_lens(s: AppState, p: Palette, mut v: ui.View<Msg>) {
@@ -14,7 +14,12 @@ pub fn draw_space_lens(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     let sub = st_mono(mut v, FS_SM, p.ink_muted)
                     v.text_box("h", "Space Lens", .Hug, .Hug, h)
                     let path_line = if s.has_space_scan {
-                        "${shorten_home(s.space.root_path, s.home)}  ·  ${format_bytes(s.space.total_bytes)}  ·  ${format_duration_ms(s.space.elapsed_ms)}"
+                        let base = "${shorten_home(s.space.root_path, s.home)}  ·  ${format_bytes(s.space.total_bytes)}  ·  ${format_duration_ms(s.space.elapsed_ms)}"
+                        if s.space.skipped_denied > 0 {
+                            "$base  ·  ${format_plural(s.space.skipped_denied, "protected folder", "protected folders")} skipped"
+                        } else {
+                            base
+                        }
                     } else {
                         "Visual storage breakdown by folder"
                     }

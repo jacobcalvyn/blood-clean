@@ -34,6 +34,7 @@ pub struct ClutterReport {
     pub total_installer_bytes: u64 = 0
     pub total_duplicate_wasted: u64 = 0
     pub scanned_file_count: u64 = 0
+    pub skipped_denied: u64 = 0
     pub elapsed_ms: u64 = 0
 }
 
@@ -72,29 +73,86 @@ pub fn ClutterReport.selected_bytes(r: ClutterReport) -> u64 {
     sum
 }
 
-/// Scans user folders for large/old files, forgotten installers, and exact BLAKE3 duplicates.
+priv struct ClutterRootSpec {
+    path: str
+    include_installers: bool
+}
+
+priv struct ClutterRootResult {
+    files: Vec<ScannedFile>
+    skipped_denied: u64
+}
+
+priv struct QuickHashWork {
+    file_idx: u64
+    size_key: u64
+    path: str
+    logical_bytes: u64
+}
+
+priv struct QuickHashOut {
+    file_idx: u64
+    key: Option<str>
+}
+
+priv struct FullHashWork {
+    file_idx: u64
+    path: str
+}
+
+priv struct FullHashOut {
+    file_idx: u64
+    digest: Option<str>
+}
+
+/// Scans user folders in parallel via single-pass APFS `getattrlistbulk` for large files, forgotten
+/// Downloads installers (including < 1 MB packages in the same pass), and exact BLAKE3 duplicates.
 pub fn scan_my_clutter(
     home: str,
+    has_fda: bool,
     active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
     gen: u64,
-) -> ClutterReport needs { std.sys.Fs, MacSys } {
+) -> ClutterReport needs { std.sys.Fs, MacSys, std.tasks.Tasks } {
     let t0 = std.perf.now_ns()
     let now_secs = now_epoch_secs()
+    let skip_tcc = !has_fda
 
-    let roots: Vec<str> = [
-        "$home/Downloads",
-        "$home/Desktop",
-        "$home/Documents",
-        "$home/Movies",
-        "$home/Pictures",
+    let root_specs: Vec<ClutterRootSpec> = [
+        ClutterRootSpec { path: "$home/Downloads", include_installers: true },
+        ClutterRootSpec { path: "$home/Desktop", include_installers: false },
+        ClutterRootSpec { path: "$home/Documents", include_installers: false },
+        ClutterRootSpec { path: "$home/Movies", include_installers: false },
+        ClutterRootSpec { path: "$home/Pictures", include_installers: false },
     ]
 
+    let per_root = std.tasks.par_map_dynamic(root_specs.view_of(), 1u64) { spec =>
+        if is_cancelled(active_gen, gen) {
+            ClutterRootResult { files: [], skipped_denied: 0 }
+        } else {
+            let (found, denied) = collect_regular_files_fast(
+                spec.path,
+                1_000_000,
+                35_000,
+                8u32,
+                ScanOpts {
+                    skip_tcc,
+                    skip_packages: true,
+                    include_installers: spec.include_installers,
+                },
+                active_gen,
+                gen,
+            )
+            ClutterRootResult { files: move found, skipped_denied: denied }
+        }
+    }
+
     let all_files: Vec<ScannedFile> = []
-    for root in roots {
-        if is_cancelled(active_gen, gen) { break }
-        if lstat_path(root) is .None { continue }
-        // Collect files >= 1 MB for duplicate + installer + large file analysis.
-        collect_regular_files(root, 1_000_000, 35_000, 8u32, true, active_gen, gen, mut all_files)
+    let skipped_denied: u64 = 0
+    for rr in move per_root {
+        skipped_denied = skipped_denied.saturating_add(rr.skipped_denied)
+        for f in move rr.files {
+            all_files.push(move f)
+        }
     }
 
     let scanned_count = all_files.len()
@@ -102,11 +160,11 @@ pub fn scan_my_clutter(
     // 1. Large & Old files (>= 50 MB) and Forgotten Installers (.dmg, .pkg, .iso, .xip in Downloads)
     let large_files: Vec<ClutterFile> = []
     let installers: Vec<ClutterFile> = []
+    let dup_candidates: Vec<ScannedFile> = []
     let seen_inst = new_secure_str_set()
-    let downloads_dir = "$home/Downloads"
     let downloads_prefix = "$home/Downloads/"
 
-    for f in all_files {
+    for f in move all_files {
         let age_lbl = format_age_days(f.mtime_secs, now_secs)
         let ext_tag = classify_clutter_ext(f.name)
         if f.path.starts_with(downloads_prefix) && is_installer_name(f.name) {
@@ -135,26 +193,8 @@ pub fn scan_my_clutter(
                 selected: false,
             })
         }
-    }
-
-    // Also include smaller (< 1 MB) installer packages inside ~/Downloads.
-    if lstat_path(downloads_dir) is .Some(_) {
-        let dl_small: Vec<ScannedFile> = []
-        collect_regular_files(downloads_dir, 1, 10_000, 4u32, true, active_gen, gen, mut dl_small)
-        for f in dl_small {
-            if !is_installer_name(f.name) { continue }
-            let k = ascii_lower(normalize_lexical_path(f.path))
-            if seen_inst.contains_str(k) { continue }
-            seen_inst.insert(move k, true)
-            installers.push(ClutterFile {
-                name: f.name.clone(),
-                path: f.path.clone(),
-                size_bytes: f.allocated_bytes,
-                mtime_secs: f.mtime_secs,
-                age_label: format_age_days(f.mtime_secs, now_secs),
-                kind_tag: classify_clutter_ext(f.name),
-                selected: true,
-            })
+        if f.logical_bytes >= 1_000_000 {
+            dup_candidates.push(move f)
         }
     }
 
@@ -169,9 +209,9 @@ pub fn scan_my_clutter(
     let total_installers: u64 = 0
     for f in installers { total_installers = total_installers.saturating_add(f.size_bytes) }
 
-    // 2. Two-stage BLAKE3 duplicate detection (size bucket -> quick head/tail hash -> full BLAKE3).
+    // 2. Parallel 2-stage BLAKE3 duplicate detection (size bucket -> quick head/tail hash -> full BLAKE3).
     // Note: `std.hash.Blake3` is pre-alpha and used here strictly for local offline file equality bucketing, never security/auth.
-    let dup_groups = find_duplicates_blake3(all_files, active_gen, gen)
+    let dup_groups = find_duplicates_blake3(dup_candidates, active_gen, gen)
     let wasted: u64 = 0
     for g in dup_groups {
         wasted = wasted.saturating_add(g.wasted_bytes)
@@ -186,16 +226,17 @@ pub fn scan_my_clutter(
         total_installer_bytes: total_installers,
         total_duplicate_wasted: wasted,
         scanned_file_count: scanned_count,
+        skipped_denied,
         elapsed_ms,
     }
 }
 
-/// Runs exact 2-stage BLAKE3 duplicate detection on a list of files using HashDoS-safe `std.SecureMap` buckets.
+/// Runs exact parallel 2-stage BLAKE3 duplicate detection on a list of files using HashDoS-safe `std.SecureMap` buckets.
 pub fn find_duplicates_blake3(
     files: Vec<ScannedFile>,
     active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
     gen: u64,
-) -> Vec<DuplicateGroup> needs { std.sys.Fs } {
+) -> Vec<DuplicateGroup> needs { std.sys.Fs, std.tasks.Tasks } {
     // Stage 1: Group indices by exact logical byte length.
     let by_size: std.SecureMap<u64, Vec<u64>> = new_secure_map()
     for i in 0..files.len() {
@@ -206,35 +247,72 @@ pub fn find_duplicates_blake3(
         by_size.insert(sz, move bucket)
     }
 
-    // Stage 2: For buckets with >= 2 files, hash head+tail 4 KiB first.
-    let partial_buckets: std.SecureMap<str, Vec<u64>> = new_secure_map()
+    // Stage 2: Collect all files in size-collision buckets and hash head+tail 4 KiB in parallel.
+    let quick_work: Vec<QuickHashWork> = []
     let size_keys = by_size.keys_view()
     for k in size_keys {
-        if is_cancelled(active_gen, gen) { break }
         let .Some(idxs) = by_size.get_view(k) else { continue }
         if idxs.len() < 2 { continue }
         for idx in idxs {
-            if is_cancelled(active_gen, gen) { break }
-            let .Some(quick_hex) = hash_file_quick(files[idx].path, files[idx].logical_bytes) else { continue }
-            let key = "$k:$quick_hex"
+            quick_work.push(QuickHashWork {
+                file_idx: idx,
+                size_key: k,
+                path: files[idx].path.clone(),
+                logical_bytes: files[idx].logical_bytes,
+            })
+        }
+    }
+
+    let quick_out = std.tasks.par_map_dynamic(quick_work.view_of(), 1u64) { item =>
+        if is_cancelled(active_gen, gen) {
+            QuickHashOut { file_idx: item.file_idx, key: .None }
+        } else {
+            match hash_file_quick(item.path, item.logical_bytes) {
+                .Some(hex) => QuickHashOut { file_idx: item.file_idx, key: .Some("${item.size_key}:$hex") }
+                .None => QuickHashOut { file_idx: item.file_idx, key: .None }
+            }
+        }
+    }
+
+    let partial_buckets: std.SecureMap<str, Vec<u64>> = new_secure_map()
+    for qo in move quick_out {
+        if qo.key is .Some(key) {
             let pb = partial_buckets.remove(key) ?? []
-            pb.push(idx)
+            pb.push(qo.file_idx)
             partial_buckets.insert(move key, move pb)
         }
     }
 
-    // Stage 3: Full streaming BLAKE3 verification on partial matches.
-    let full_buckets: std.SecureMap<str, Vec<u64>> = new_secure_map()
+    // Stage 3: Full streaming BLAKE3 verification in parallel on partial matches.
+    let full_work: Vec<FullHashWork> = []
     let pkeys = partial_buckets.keys_view()
     for pk in pkeys {
-        if is_cancelled(active_gen, gen) { break }
         let .Some(idxs) = partial_buckets.get_view_str(pk) else { continue }
         if idxs.len() < 2 { continue }
         for idx in idxs {
-            if is_cancelled(active_gen, gen) { break }
-            let .Some(full_hex) = hash_file_full_blake3(files[idx].path) else { continue }
+            full_work.push(FullHashWork {
+                file_idx: idx,
+                path: files[idx].path.clone(),
+            })
+        }
+    }
+
+    let full_out = std.tasks.par_map_dynamic(full_work.view_of(), 1u64) { item =>
+        if is_cancelled(active_gen, gen) {
+            FullHashOut { file_idx: item.file_idx, digest: .None }
+        } else {
+            FullHashOut {
+                file_idx: item.file_idx,
+                digest: hash_file_full_blake3(item.path),
+            }
+        }
+    }
+
+    let full_buckets: std.SecureMap<str, Vec<u64>> = new_secure_map()
+    for fo in move full_out {
+        if fo.digest is .Some(full_hex) {
             let fb = full_buckets.remove(full_hex) ?? []
-            fb.push(idx)
+            fb.push(fo.file_idx)
             full_buckets.insert(move full_hex, move fb)
         }
     }

@@ -43,6 +43,7 @@ pub struct AppsReport {
     pub total_universal_x86_bytes: u64 = 0
     pub universal_count: u64 = 0
     pub intel_count: u64 = 0
+    pub skipped_restricted: u64 = 0
     pub elapsed_ms: u64 = 0
 }
 
@@ -162,15 +163,27 @@ pub fn AppsReport.recompute_totals(mut r: AppsReport) {
     r.intel_count = intel_cnt
 }
 
-/// Scans `/Applications` and `~/Applications` for installed `.app` bundles and their user Library leftovers.
+priv struct AppCandidate {
+    full_path: str
+    fallback_name: str
+}
+
+priv struct ScannedAppOut {
+    app: Option<InstalledApp>
+    skipped_restricted: u64
+}
+
+/// Scans `/Applications` and `~/Applications` in parallel for installed `.app` bundles and their user Library leftovers.
+/// When `has_fda` is false, skips `~/Library/Containers` so macOS 14+ does not pop per-app TCC dialogs.
 pub fn scan_applications(
     home: str,
+    has_fda: bool,
     active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
     gen: u64,
-) -> AppsReport needs { std.sys.Fs, MacSys } {
+) -> AppsReport needs { std.sys.Fs, MacSys, std.tasks.Tasks } {
     let t0 = std.perf.now_ns()
-    let apps: Vec<InstalledApp> = []
     let app_dirs: Vec<str> = ["/Applications", "$home/Applications"]
+    let candidates: Vec<AppCandidate> = []
 
     for dir in app_dirs {
         if is_cancelled(active_gen, gen) { break }
@@ -181,38 +194,58 @@ pub fn scan_applications(
             let full = join_child(dir, entry.name)
             let .Some(st) = lstat_path(full) else { continue }
             if st.kind != KIND_DIR { continue }
+            candidates.push(AppCandidate {
+                full_path: move full,
+                fallback_name: strip_app_suffix(entry.name),
+            })
+        }
+    }
 
-            let fallback_name = strip_app_suffix(entry.name)
-            let meta = read_app_plist(full) ?? AppPlistMeta {
-                display_name: fallback_name.clone(),
+    let scanned = std.tasks.par_map_dynamic(candidates.view_of(), 1u64) { cand =>
+        if is_cancelled(active_gen, gen) {
+            ScannedAppOut { app: .None, skipped_restricted: 0 }
+        } else {
+            let meta = read_app_plist(cand.full_path) ?? AppPlistMeta {
+                display_name: cand.fallback_name.clone(),
                 bundle_id: "",
                 version: "",
                 executable: "",
                 min_os: "",
             }
-
-            let m = measure_path(full, 20_000, 10u32, active_gen, gen)
-            let (arch, x86_bytes) = inspect_app_binary(full, meta.executable)
-            let leftovers = find_app_leftovers(home, fallback_name, meta, active_gen, gen)
+            let m = measure_path_opts(cand.full_path, 25_000, 10u32, active_gen, gen, ScanOpts {})
+            let (arch, x86_bytes) = inspect_app_binary(cand.full_path, meta.executable)
+            let (leftovers, skipped_c) = find_app_leftovers(home, cand.fallback_name, meta, has_fda, active_gen, gen)
             let leftovers_sum: u64 = 0
             for lf in leftovers {
                 leftovers_sum = leftovers_sum.saturating_add(lf.size_bytes)
             }
             let running = is_app_running(meta.bundle_id)
 
-            apps.push(InstalledApp {
-                name: meta.display_name,
-                bundle_id: meta.bundle_id,
-                version: meta.version,
-                path: move full,
-                bundle_bytes: m.allocated_bytes,
-                leftovers_bytes: leftovers_sum,
-                x86_slice_bytes: x86_bytes,
-                arch,
-                is_running: running,
-                selected: false,
-                leftovers: move leftovers,
-            })
+            ScannedAppOut {
+                app: .Some(InstalledApp {
+                    name: meta.display_name,
+                    bundle_id: meta.bundle_id,
+                    version: meta.version,
+                    path: cand.full_path.clone(),
+                    bundle_bytes: m.allocated_bytes,
+                    leftovers_bytes: leftovers_sum,
+                    x86_slice_bytes: x86_bytes,
+                    arch,
+                    is_running: running,
+                    selected: false,
+                    leftovers: move leftovers,
+                }),
+                skipped_restricted: skipped_c,
+            }
+        }
+    }
+
+    let apps: Vec<InstalledApp> = []
+    let skipped_restricted: u64 = 0
+    for item in move scanned {
+        skipped_restricted = skipped_restricted.saturating_add(item.skipped_restricted)
+        if item.app is .Some(app) {
+            apps.push(move app)
         }
     }
 
@@ -221,6 +254,7 @@ pub fn scan_applications(
     let elapsed_ms = (std.perf.now_ns() - t0) / 1_000_000
     let report = AppsReport {
         apps: move apps,
+        skipped_restricted,
         elapsed_ms,
     }
     report.recompute_totals()
@@ -231,13 +265,15 @@ priv fn find_app_leftovers(
     home: str,
     bundle_name: str,
     meta: AppPlistMeta,
+    has_fda: bool,
     active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
     gen: u64,
-) -> Vec<AppLeftover> needs { std.sys.Fs, MacSys } {
+) -> (Vec<AppLeftover>, u64) needs { MacSys } {
     let display_name = meta.display_name
     let bundle_id = meta.bundle_id
     let out: Vec<AppLeftover> = []
     let seen = new_secure_str_set()
+    let skipped_restricted: u64 = 0
 
     if !bundle_id.is_empty() {
         check_leftover_candidate("Preferences", "$home/Library/Preferences/$bundle_id.plist", mut seen, mut out, active_gen, gen)
@@ -247,7 +283,12 @@ priv fn find_app_leftovers(
         check_leftover_candidate("HTTP Storage", "$home/Library/HTTPStorages/$bundle_id", mut seen, mut out, active_gen, gen)
         check_leftover_candidate("WebKit Data", "$home/Library/WebKit/$bundle_id", mut seen, mut out, active_gen, gen)
         check_leftover_candidate("Logs", "$home/Library/Logs/$bundle_id", mut seen, mut out, active_gen, gen)
-        check_leftover_candidate("Container", "$home/Library/Containers/$bundle_id", mut seen, mut out, active_gen, gen)
+        let container_path = "$home/Library/Containers/$bundle_id"
+        if has_fda {
+            check_leftover_candidate("Container", container_path, mut seen, mut out, active_gen, gen)
+        } else if lstat_path(container_path) is .Some(_) {
+            skipped_restricted = skipped_restricted.saturating_add(1)
+        }
     }
 
     if !display_name.is_empty() && display_name.len() >= 3 {
@@ -263,7 +304,7 @@ priv fn find_app_leftovers(
     }
 
     out.sort_by { a, b => b.size_bytes.cmp(a.size_bytes) }
-    out
+    (out, skipped_restricted)
 }
 
 priv fn check_leftover_candidate(
@@ -273,12 +314,12 @@ priv fn check_leftover_candidate(
     mut out: Vec<AppLeftover>,
     active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
     gen: u64,
-) needs { std.sys.Fs, MacSys } {
+) needs { MacSys } {
     let key = ascii_lower(normalize_lexical_path(path))
     if seen.contains_str(key) { return }
     if lstat_path(path) is .None { return }
     seen.insert(move key, true)
-    let m = measure_path(path, 12_000, 8u32, active_gen, gen)
+    let m = measure_path_opts(path, 12_000, 8u32, active_gen, gen, ScanOpts {})
     out.push(AppLeftover {
         label: label.clone(),
         path: path.clone(),

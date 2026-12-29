@@ -1,11 +1,13 @@
-/// Native macOS Aqua Light & Dark design system for Blood Clean.
-/// Conforms to the Anti-AI-Slop UI standard:
-/// - 3-tier token architecture (primitive constants -> semantic Palette -> component helpers)
-/// - OKLCH-derived cool-tinted neutrals with 4-step Dark Mode surface elevation ladder
-/// - Verified WCAG 2.2 AA contrast: all text >= 4.5:1, all interactive control borders >= 3.0:1
-/// - Strict 4px/8px spacing scale, 3 font weights (400/500/600), and 7 locked type sizes
-/// - Semantic ButtonVariant/ButtonTone enum API and 28x28pt macOS interactive hit targets
+/// Multi-theme macOS design system for Blood Clean.
+/// Default theme adopts Blood's official OKLCH `ui.tokens` palette (Blood Crimson + Steel Slate),
+/// alongside macOS Aqua Light & Dark themes — all calibrated for WCAG 2.2 AA (>= 4.5:1 text, >= 3.0:1 borders).
 namespace blood_clean
+
+@derive(Copy, Eq)
+pub enum ThemeStyle {
+    Blood
+    Aqua
+}
 
 // ============================================================================
 // Tier 1: Geometry, Spacing (4px/8px Grid) & Locked 7-Step Typography Scale
@@ -56,10 +58,12 @@ pub struct Palette {
     pub ink_secondary: ui.Color
     pub ink_muted: ui.Color
     pub ink_on_accent: ui.Color
-    // Primary action & paired semantic roles
+    // Primary action, utility link & paired semantic roles
     pub accent: ui.Color
     pub accent_hover: ui.Color
     pub accent_pressed: ui.Color
+    pub link: ui.Color
+    pub link_hover: ui.Color
     pub teal: ui.Color
     pub ok: ui.Color
     pub warn: ui.Color
@@ -71,8 +75,101 @@ pub struct Palette {
     pub chart_slate: ui.Color
 }
 
-/// Returns the WCAG 2.2 AA calibrated macOS Aqua Light or DarkAqua palette.
-pub fn palette(dark: bool) -> Palette {
+/// Returns the active WCAG 2.2 AA calibrated palette for the selected style (`Blood` or `Aqua`) and polarity.
+pub fn palette_for(style: ThemeStyle, dark: bool) -> Palette {
+    match style {
+        .Blood => blood_palette(dark)
+        .Aqua => aqua_palette(dark)
+    }
+}
+
+/// Official Blood `pkg/ui/tokens` palette (OKLCH Steel Slate neutrals + Blood Crimson accent + Steel Blue links).
+priv fn blood_palette(dark: bool) -> Palette {
+    if dark {
+        Palette {
+            dark: true,
+            // Blood `ui.tokens.DARK_TONES` 4-step steel-slate elevation ladder (h = 255)
+            canvas: ui.Color.from_rgb(0x0F1216u32, 1.0f32),
+            sidebar: ui.Color.from_rgb(0x15191Eu32, 1.0f32),
+            panel: ui.Color.from_rgb(0x1D2126u32, 1.0f32),
+            surface_alt: ui.Color.from_rgb(0x232930u32, 1.0f32),
+            surface_hover: ui.Color.from_rgb(0x2C333Cu32, 1.0f32),
+            hover: ui.Color.from_rgb(0xFFFFFFu32, 0.065f32),
+            selected: ui.Color.mix_srgb(ui.Color.from_rgb(0x1D2126u32, 1.0f32), ui.Color.from_rgb(0xE8605Bu32, 1.0f32), 0.16f32),
+            track: ui.Color.from_rgb(0xFFFFFFu32, 0.15f32),
+            toggle_off: ui.Color.from_rgb(0x444B55u32, 1.0f32),
+            hairline: ui.Color.from_rgb(0xFFFFFFu32, 0.11f32),
+            hairline_subtle: ui.Color.from_rgb(0xFFFFFFu32, 0.065f32),
+            // >= 3.4:1 on surface_alt, >= 3.9:1 on panel
+            border_control: ui.Color.from_rgb(0x757D89u32, 1.0f32),
+            // Dual WCAG 2.2 AA + APCA calibrated on Blood DARK_TONES
+            ink_primary: ui.Color.from_rgb(0xEEF1F5u32, 1.0f32),
+            ink_secondary: ui.Color.from_rgb(0xC7CDD6u32, 1.0f32),
+            ink_muted: ui.Color.from_rgb(0xA6AEB9u32, 1.0f32),
+            // Blood DARK_TONES[1] ink on Blood Coral-Crimson (#E8605B -> 6.02:1)
+            ink_on_accent: ui.Color.from_rgb(0x0F1216u32, 1.0f32),
+            // Official Blood `DARK_INKS[3]` Crimson accent
+            accent: ui.Color.from_rgb(0xE8605Bu32, 1.0f32),
+            accent_hover: ui.Color.from_rgb(0xF07470u32, 1.0f32),
+            accent_pressed: ui.Color.from_rgb(0xD64D48u32, 1.0f32),
+            // Official Blood `DARK_INKS[4]` Steel Blue utility links
+            link: ui.Color.from_rgb(0x93BAEDu32, 1.0f32),
+            link_hover: ui.Color.from_rgb(0xADCBF2u32, 1.0f32),
+            teal: ui.Color.from_rgb(0x5AD0EEu32, 1.0f32),
+            // Official Blood `DARK_INKS[5..7]` semantic roles
+            ok: ui.Color.from_rgb(0x7CCD8Eu32, 1.0f32),
+            warn: ui.Color.from_rgb(0xE0AE57u32, 1.0f32),
+            danger: ui.Color.from_rgb(0xFB9890u32, 1.0f32),
+            chart_teal: ui.Color.from_rgb(0x93BAEDu32, 1.0f32),
+            chart_ochre: ui.Color.from_rgb(0xE0AE57u32, 1.0f32),
+            chart_vermilion: ui.Color.from_rgb(0x4EC5B5u32, 1.0f32),
+            chart_slate: ui.Color.from_rgb(0x8D95A6u32, 1.0f32),
+        }
+    } else {
+        Palette {
+            dark: false,
+            // Blood `ui.tokens.LIGHT_TONES` cool steel-slate hierarchy (h = 255)
+            canvas: ui.Color.from_rgb(0xF4F7FBu32, 1.0f32),
+            sidebar: ui.Color.from_rgb(0xEBEFF4u32, 1.0f32),
+            panel: ui.Color.from_rgb(0xFFFFFFu32, 1.0f32),
+            surface_alt: ui.Color.from_rgb(0xE2E7EDu32, 1.0f32),
+            surface_hover: ui.Color.from_rgb(0xEDF1F6u32, 1.0f32),
+            hover: ui.Color.from_rgb(0x1E2227u32, 0.055f32),
+            selected: ui.Color.mix_srgb(ui.Color.from_rgb(0xFFFFFFu32, 1.0f32), ui.Color.from_rgb(0xC52B30u32, 1.0f32), 0.10f32),
+            track: ui.Color.from_rgb(0x1E2227u32, 0.14f32),
+            toggle_off: ui.Color.from_rgb(0x8A929Fu32, 1.0f32),
+            hairline: ui.Color.from_rgb(0x1E2227u32, 0.10f32),
+            hairline_subtle: ui.Color.from_rgb(0x1E2227u32, 0.06f32),
+            // >= 3.24:1 on sidebar, >= 3.8:1 on panel
+            border_control: ui.Color.from_rgb(0x79818Eu32, 1.0f32),
+            // Blood `LIGHT_INKS[0..1]` + WCAG-lifted muted ink (>= 5.2:1 on sidebar)
+            ink_primary: ui.Color.from_rgb(0x1E2227u32, 1.0f32),
+            ink_secondary: ui.Color.from_rgb(0x4E5359u32, 1.0f32),
+            ink_muted: ui.Color.from_rgb(0x5A6068u32, 1.0f32),
+            // Pure white on Official Blood Crimson (#C52B30 -> 5.38:1)
+            ink_on_accent: ui.Color.from_rgb(0xFFFFFFu32, 1.0f32),
+            // Official Blood `LIGHT_INKS[3]` Crimson accent
+            accent: ui.Color.from_rgb(0xC52B30u32, 1.0f32),
+            accent_hover: ui.Color.from_rgb(0xAB2227u32, 1.0f32),
+            accent_pressed: ui.Color.from_rgb(0x8F1B1Fu32, 1.0f32),
+            // Official Blood `LIGHT_INKS[4]` Steel Blue utility links (6.72:1 on white)
+            link: ui.Color.from_rgb(0x215DA5u32, 1.0f32),
+            link_hover: ui.Color.from_rgb(0x194B87u32, 1.0f32),
+            teal: ui.Color.from_rgb(0x007787u32, 1.0f32),
+            // Official Blood `LIGHT_INKS[5..6]` + crisp destructive crimson
+            ok: ui.Color.from_rgb(0x206B38u32, 1.0f32),
+            warn: ui.Color.from_rgb(0x7E4F04u32, 1.0f32),
+            danger: ui.Color.from_rgb(0xA8201Au32, 1.0f32),
+            chart_teal: ui.Color.from_rgb(0x215DA5u32, 1.0f32),
+            chart_ochre: ui.Color.from_rgb(0xB06B00u32, 1.0f32),
+            chart_vermilion: ui.Color.from_rgb(0x007787u32, 1.0f32),
+            chart_slate: ui.Color.from_rgb(0x6D7586u32, 1.0f32),
+        }
+    }
+}
+
+/// Classic macOS Aqua Light & DarkAqua palette (Apple Blue accent).
+priv fn aqua_palette(dark: bool) -> Palette {
     if dark {
         Palette {
             dark: true,
@@ -99,6 +196,8 @@ pub fn palette(dark: bool) -> Palette {
             accent: ui.Color.from_rgb(0x73BDFFu32, 1.0f32),
             accent_hover: ui.Color.from_rgb(0x8CC9FFu32, 1.0f32),
             accent_pressed: ui.Color.from_rgb(0x5AAEFBu32, 1.0f32),
+            link: ui.Color.from_rgb(0x73BDFFu32, 1.0f32),
+            link_hover: ui.Color.from_rgb(0x8CC9FFu32, 1.0f32),
             teal: ui.Color.from_rgb(0x5AD0EEu32, 1.0f32),
             ok: ui.Color.from_rgb(0x52E380u32, 1.0f32),
             warn: ui.Color.from_rgb(0xFFBC4Du32, 1.0f32),
@@ -134,6 +233,8 @@ pub fn palette(dark: bool) -> Palette {
             accent: ui.Color.from_rgb(0x005CC5u32, 1.0f32),
             accent_hover: ui.Color.from_rgb(0x004CA6u32, 1.0f32),
             accent_pressed: ui.Color.from_rgb(0x003D87u32, 1.0f32),
+            link: ui.Color.from_rgb(0x005CC5u32, 1.0f32),
+            link_hover: ui.Color.from_rgb(0x004CA6u32, 1.0f32),
             teal: ui.Color.from_rgb(0x007787u32, 1.0f32),
             ok: ui.Color.from_rgb(0x147A38u32, 1.0f32),
             warn: ui.Color.from_rgb(0x9E5200u32, 1.0f32),
@@ -408,8 +509,8 @@ pub fn st_button<Msg>(mut v: ui.View<Msg>, p: Palette, variant: ButtonVariant, t
                     bg: .Some(ui.Color.clear()),
                     hover_bg: .Some(p.hover),
                     pressed_bg: .Some(p.selected),
-                    color: .Some(p.accent),
-                    hover_color: .Some(p.accent_hover),
+                    color: .Some(p.link),
+                    hover_color: .Some(p.link_hover),
                     font: ui.Font { size_pt: FS_SM, face: ui.FACE_SEMIBOLD, explicit_face: true },
                     pad: ui.Insets.xy(SP_2, SP_2),
                     radius: RAD_MD,
@@ -442,6 +543,18 @@ pub fn draw_icon_button<Msg>(
     symbol: str,
     move msg: Msg,
 ) {
+    draw_icon_button_tinted(mut v, key, p, symbol, p.ink_primary, move msg)
+}
+
+/// Renders a 28x28pt macOS icon-only button with a custom semantic symbol tint.
+pub fn draw_icon_button_tinted<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    p: Palette,
+    symbol: str,
+    tint: ui.Color,
+    move msg: Msg,
+) {
     let st = v.style(ui.Style {
         bg: .Some(if p.dark { p.surface_alt } else { p.panel }),
         hover_bg: .Some(p.surface_hover),
@@ -454,7 +567,7 @@ pub fn draw_icon_button<Msg>(
     v.stack(key, ui.Box { w: .Fixed { pt: 28.0f32 }, h: .Fixed { pt: 28.0f32 }, style: st }) { mut v =>
         v.on_click(move msg)
         v.col("ic_c", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            draw_sf_symbol(mut v, "sym", symbol, 16.0f32, 13.0f32, p.ink_primary)
+            draw_sf_symbol(mut v, "sym", symbol, 16.0f32, 13.0f32, tint)
         }
     }
 }
