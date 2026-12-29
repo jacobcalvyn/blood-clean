@@ -41,6 +41,7 @@ pub const KIND_OTHER: u8 = 0u8
 pub const KIND_FILE: u8 = 1u8
 pub const KIND_DIR: u8 = 2u8
 pub const KIND_SYMLINK: u8 = 3u8
+pub const KIND_DATALESS: u8 = 4u8
 
 pub struct AppPlistMeta {
     pub display_name: str
@@ -101,6 +102,12 @@ pub shareable extern service MacSys {
 
     @target(os = "macos")
     fn list_processes(mut out: [u8], max_items: u32) -> i32 = "bc_list_processes"
+
+    @target(os = "macos")
+    fn resolve_parent_path(path: [u8], mut out: [u8]) -> i32 = "bc_resolve_parent_path"
+
+    @target(os = "macos")
+    fn empty_user_trash(mut err_buf: [u8], mut err_len: u64) -> i32 = "bc_empty_user_trash"
 }
 
 /// Main-thread AppKit / NSWorkspace / NSFileManager mutations (never reachable from background forks).
@@ -109,7 +116,7 @@ pub extern service MacUiSys {
     fn move_to_trash(path: [u8], mut err_buf: [u8], mut err_len: u64) -> i32 = "bc_move_to_trash"
 
     @target(os = "macos")
-    fn empty_user_trash(mut err_buf: [u8], mut err_len: u64) -> i32 = "bc_empty_user_trash"
+    fn remove_trash_entry(path: [u8], mut err_buf: [u8], mut err_len: u64) -> i32 = "bc_remove_trash_entry"
 
     @target(os = "macos")
     fn reveal_in_finder(path: [u8]) -> i32 = "bc_reveal_in_finder"
@@ -172,6 +179,14 @@ pub fn lstat_path(path: str) -> Option<LstatInfo> needs { MacSys } {
     .Some(LstatInfo { allocated, logical, mtime_secs, kind })
 }
 
+pub fn resolve_parent_path(path: str) -> Option<str> needs { MacSys } {
+    let buf: Vec<u8> = Vec.filled(2048, 0u8)
+    let n = MacSys.resolve_parent_path(path, mut buf)
+    if n <= 0 { return .None }
+    let len = n.to_u64()
+    .Some(std.text.from_utf8_lossy(buf.view_of()[0..len]))
+}
+
 pub fn trash_path_raw(path: str) -> TrashOutcome needs { MacUiSys } {
     let err_buf: Vec<u8> = Vec.filled(512, 0u8)
     let err_len: u64 = 0
@@ -185,10 +200,23 @@ pub fn trash_path_raw(path: str) -> TrashOutcome needs { MacUiSys } {
     }
 }
 
-pub fn empty_trash_raw() -> (i32, str) needs { MacUiSys } {
+pub fn remove_trash_entry_raw(path: str) -> TrashOutcome needs { MacUiSys } {
     let err_buf: Vec<u8> = Vec.filled(512, 0u8)
     let err_len: u64 = 0
-    let count = MacUiSys.empty_user_trash(mut err_buf, mut err_len)
+    let rc = MacUiSys.remove_trash_entry(path, mut err_buf, mut err_len)
+    if rc == 0 {
+        TrashOutcome { ok: true, error: "" }
+    } else {
+        let bound = if err_len > err_buf.len() { err_buf.len() } else { err_len }
+        let msg = std.text.from_utf8_lossy(err_buf.view_of()[0..bound])
+        TrashOutcome { ok: false, error: msg }
+    }
+}
+
+pub fn empty_trash_raw() -> (i32, str) needs { MacSys } {
+    let err_buf: Vec<u8> = Vec.filled(512, 0u8)
+    let err_len: u64 = 0
+    let count = MacSys.empty_user_trash(mut err_buf, mut err_len)
     let bound = if err_len > err_buf.len() { err_buf.len() } else { err_len }
     let msg = if bound > 0 { std.text.from_utf8_lossy(err_buf.view_of()[0..bound]) } else { "" }
     (count, msg)

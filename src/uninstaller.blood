@@ -107,9 +107,13 @@ pub fn inspect_macho_arch(bytes: [u8]) -> (AppArch, u64) {
 }
 
 /// Reads the first 16 KiB of an app's main executable and classifies its Mach-O architecture.
-priv fn inspect_app_binary(app_path: str, executable: str) -> (AppArch, u64) needs { std.sys.Fs } {
+priv fn inspect_app_binary(app_path: str, executable: str) -> (AppArch, u64) needs { std.sys.Fs, MacSys } {
     if executable.is_empty() { return (.Unknown, 0) }
     let bin_path = "$app_path/Contents/MacOS/$executable"
+    let actual_bin_bytes = match lstat_path(bin_path) {
+        .Some(st) => st.allocated
+        .None => 0
+    }
     let open_res = try std.sys.Fs.open(bin_path, .Read)
     let .Ok(fd) = open_res else { return (.Unknown, 0) }
     defer { let _ = try std.sys.Fs.close(move fd) }
@@ -117,23 +121,62 @@ priv fn inspect_app_binary(app_path: str, executable: str) -> (AppArch, u64) nee
     let buf = std.bytes.Bytes.with_capacity(16384)
     let n = (try std.sys.Fs.read_at(fd, 0, 16384, mut buf)).ok() ?? 0
     if n < 32 { return (.Unknown, 0) }
-    inspect_macho_arch(buf.view_of())
+    let (arch, slice_bytes) = inspect_macho_arch(buf.view_of())
+    if arch is .IntelOnly && actual_bin_bytes > 0 {
+        (.IntelOnly, actual_bin_bytes)
+    } else {
+        (arch, slice_bytes)
+    }
+}
+
+/// Recomputes summary counters on `AppsReport`, deduplicating shared `~/Library` leftovers across apps.
+pub fn AppsReport.recompute_totals(mut r: AppsReport) {
+    let total_apps: u64 = 0
+    let total_left: u64 = 0
+    let total_x86: u64 = 0
+    let univ_cnt: u64 = 0
+    let intel_cnt: u64 = 0
+    let seen_lf: Set<str> = Set.new()
+
+    for app in r.apps {
+        total_apps += app.bundle_bytes
+        for lf in app.leftovers {
+            let k = ascii_lower(normalize_lexical_path(lf.path))
+            if !seen_lf.contains(k) {
+                let _ = seen_lf.insert(move k)
+                total_left += lf.size_bytes
+            }
+        }
+        if app.arch is .Universal {
+            univ_cnt += 1
+            total_x86 += app.x86_slice_bytes
+        } else if app.arch is .IntelOnly {
+            intel_cnt += 1
+        }
+    }
+
+    r.total_apps_bytes = total_apps
+    r.total_leftovers_bytes = total_left
+    r.total_universal_x86_bytes = total_x86
+    r.universal_count = univ_cnt
+    r.intel_count = intel_cnt
 }
 
 /// Scans `/Applications` and `~/Applications` for installed `.app` bundles and their user Library leftovers.
 pub fn scan_applications(
     home: str,
-    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    active_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    gen: u64,
 ) -> AppsReport needs { std.sys.Fs, MacSys } {
     let t0 = std.perf.now_ns()
     let apps: Vec<InstalledApp> = []
     let app_dirs: Vec<str> = ["/Applications", "$home/Applications"]
 
     for dir in app_dirs {
-        if is_cancelled(cancel) { break }
+        if is_cancelled(active_gen, gen) { break }
         let entries = (try std.sys.Fs.list(dir)).ok() ?? []
         for entry in entries {
-            if is_cancelled(cancel) { break }
+            if is_cancelled(active_gen, gen) { break }
             if !entry.name.ends_with(".app") { continue }
             let full = join_child(dir, entry.name)
             let .Some(st) = lstat_path(full) else { continue }
@@ -148,9 +191,9 @@ pub fn scan_applications(
                 min_os: "",
             }
 
-            let m = measure_path(full, 20_000, 10u32, cancel)
+            let m = measure_path(full, 20_000, 10u32, active_gen, gen)
             let (arch, x86_bytes) = inspect_app_binary(full, meta.executable)
-            let leftovers = find_app_leftovers(home, fallback_name, meta, cancel)
+            let leftovers = find_app_leftovers(home, fallback_name, meta, active_gen, gen)
             let leftovers_sum: u64 = 0
             for lf in leftovers {
                 leftovers_sum += lf.size_bytes
@@ -175,39 +218,21 @@ pub fn scan_applications(
 
     apps.sort_by { a, b => b.total_bytes().cmp(a.total_bytes()) }
 
-    let total_apps: u64 = 0
-    let total_left: u64 = 0
-    let total_x86: u64 = 0
-    let univ_cnt: u64 = 0
-    let intel_cnt: u64 = 0
-    for app in apps {
-        total_apps += app.bundle_bytes
-        total_left += app.leftovers_bytes
-        if app.arch is .Universal {
-            univ_cnt += 1
-            total_x86 += app.x86_slice_bytes
-        } else if app.arch is .IntelOnly {
-            intel_cnt += 1
-        }
-    }
-
     let elapsed_ms = (std.perf.now_ns() - t0) / 1_000_000
-    AppsReport {
+    let report = AppsReport {
         apps: move apps,
-        total_apps_bytes: total_apps,
-        total_leftovers_bytes: total_left,
-        total_universal_x86_bytes: total_x86,
-        universal_count: univ_cnt,
-        intel_count: intel_cnt,
         elapsed_ms,
     }
+    report.recompute_totals()
+    report
 }
 
 priv fn find_app_leftovers(
     home: str,
     bundle_name: str,
     meta: AppPlistMeta,
-    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    active_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    gen: u64,
 ) -> Vec<AppLeftover> needs { std.sys.Fs, MacSys } {
     let display_name = meta.display_name
     let bundle_id = meta.bundle_id
@@ -215,26 +240,26 @@ priv fn find_app_leftovers(
     let seen: Set<str> = Set.new()
 
     if !bundle_id.is_empty() {
-        check_leftover_candidate("Preferences", "$home/Library/Preferences/$bundle_id.plist", mut seen, mut out, cancel)
-        check_leftover_candidate("Caches", "$home/Library/Caches/$bundle_id", mut seen, mut out, cancel)
-        check_leftover_candidate("App Support", "$home/Library/Application Support/$bundle_id", mut seen, mut out, cancel)
-        check_leftover_candidate("Saved State", "$home/Library/Saved Application State/$bundle_id.savedState", mut seen, mut out, cancel)
-        check_leftover_candidate("HTTP Storage", "$home/Library/HTTPStorages/$bundle_id", mut seen, mut out, cancel)
-        check_leftover_candidate("WebKit Data", "$home/Library/WebKit/$bundle_id", mut seen, mut out, cancel)
-        check_leftover_candidate("Logs", "$home/Library/Logs/$bundle_id", mut seen, mut out, cancel)
-        check_leftover_candidate("Container", "$home/Library/Containers/$bundle_id", mut seen, mut out, cancel)
+        check_leftover_candidate("Preferences", "$home/Library/Preferences/$bundle_id.plist", mut seen, mut out, active_gen, gen)
+        check_leftover_candidate("Caches", "$home/Library/Caches/$bundle_id", mut seen, mut out, active_gen, gen)
+        check_leftover_candidate("App Support", "$home/Library/Application Support/$bundle_id", mut seen, mut out, active_gen, gen)
+        check_leftover_candidate("Saved State", "$home/Library/Saved Application State/$bundle_id.savedState", mut seen, mut out, active_gen, gen)
+        check_leftover_candidate("HTTP Storage", "$home/Library/HTTPStorages/$bundle_id", mut seen, mut out, active_gen, gen)
+        check_leftover_candidate("WebKit Data", "$home/Library/WebKit/$bundle_id", mut seen, mut out, active_gen, gen)
+        check_leftover_candidate("Logs", "$home/Library/Logs/$bundle_id", mut seen, mut out, active_gen, gen)
+        check_leftover_candidate("Container", "$home/Library/Containers/$bundle_id", mut seen, mut out, active_gen, gen)
     }
 
     if !display_name.is_empty() && display_name.len() >= 3 {
-        check_leftover_candidate("App Support", "$home/Library/Application Support/$display_name", mut seen, mut out, cancel)
-        check_leftover_candidate("Caches", "$home/Library/Caches/$display_name", mut seen, mut out, cancel)
-        check_leftover_candidate("Logs", "$home/Library/Logs/$display_name", mut seen, mut out, cancel)
+        check_leftover_candidate("App Support", "$home/Library/Application Support/$display_name", mut seen, mut out, active_gen, gen)
+        check_leftover_candidate("Caches", "$home/Library/Caches/$display_name", mut seen, mut out, active_gen, gen)
+        check_leftover_candidate("Logs", "$home/Library/Logs/$display_name", mut seen, mut out, active_gen, gen)
     }
 
     if !bundle_name.is_empty() && bundle_name != display_name && bundle_name.len() >= 3 {
-        check_leftover_candidate("App Support", "$home/Library/Application Support/$bundle_name", mut seen, mut out, cancel)
-        check_leftover_candidate("Caches", "$home/Library/Caches/$bundle_name", mut seen, mut out, cancel)
-        check_leftover_candidate("Logs", "$home/Library/Logs/$bundle_name", mut seen, mut out, cancel)
+        check_leftover_candidate("App Support", "$home/Library/Application Support/$bundle_name", mut seen, mut out, active_gen, gen)
+        check_leftover_candidate("Caches", "$home/Library/Caches/$bundle_name", mut seen, mut out, active_gen, gen)
+        check_leftover_candidate("Logs", "$home/Library/Logs/$bundle_name", mut seen, mut out, active_gen, gen)
     }
 
     out.sort_by { a, b => b.size_bytes.cmp(a.size_bytes) }
@@ -246,12 +271,13 @@ priv fn check_leftover_candidate(
     path: str,
     mut seen: Set<str>,
     mut out: Vec<AppLeftover>,
-    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    active_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    gen: u64,
 ) needs { std.sys.Fs, MacSys } {
     if seen.contains(path) { return }
     if lstat_path(path) is .None { return }
     let _ = seen.insert(path.clone())
-    let m = measure_path(path, 12_000, 8u32, cancel)
+    let m = measure_path(path, 12_000, 8u32, active_gen, gen)
     out.push(AppLeftover {
         label: label.clone(),
         path: path.clone(),

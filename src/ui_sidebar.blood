@@ -31,7 +31,7 @@ pub fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 draw_nav_row(s, p, mut v, .SmartCare, "⌘1", if s.has_smart_care { format_bytes(s.smart_care_reclaimable()) } else { "" })
                 draw_nav_row(s, p, mut v, .Cleanup, "⌘2", if s.has_junk_scan { format_bytes(s.junk.total_bytes) } else { "" })
                 draw_nav_row(s, p, mut v, .SpaceLens, "⌘3", if s.has_space_scan { format_bytes(s.space.total_bytes) } else { "" })
-                draw_nav_row(s, p, mut v, .MyClutter, "⌘4", if s.has_clutter_scan { format_bytes(s.clutter.total_duplicate_wasted + s.clutter.total_installer_bytes) } else { "" })
+                draw_nav_row(s, p, mut v, .MyClutter, "⌘4", if s.has_clutter_scan { format_bytes(s.clutter.selected_bytes()) } else { "" })
                 draw_nav_row(s, p, mut v, .Applications, "⌘5", if s.has_apps_scan { "${s.apps.apps.len()}" } else { "" })
                 draw_nav_row(s, p, mut v, .Performance, "⌘6", format_pct(s.perf.metrics.cpu_user_pct + s.perf.metrics.cpu_sys_pct))
             }

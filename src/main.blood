@@ -2,18 +2,31 @@
 namespace blood_clean
 
 priv fn worker_thread_loop(
-    jobs: std.sync.Channel<ScanJob>,
+    jobs: std.sync.Channel<WorkerPacket>,
     home: str,
     move mailbox: std.sync.Shared<std.sync.Mutex<WorkerMailbox>>,
-    move cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    move active_gen: std.sync.Shared<std.sync.Atomic<u64>>,
 ) needs { std.sys.Fs, MacSys } {
     defer std.sync.Shared.release_mutex(move mailbox)
-    defer std.sync.Shared.release_atomic(move cancel)
+    defer std.sync.Shared.release_atomic(move active_gen)
 
     loop {
-        let next_job = try jobs.recv()
+        let next_pkt = try jobs.recv()
+        let .Ok(pkt) = next_pkt else { break }
+        execute_worker_job(move pkt, home, mailbox.share(), active_gen.share())
+    }
+}
+
+priv fn maint_thread_loop(
+    maint_jobs: std.sync.Channel<MaintenanceJob>,
+    move mailbox: std.sync.Shared<std.sync.Mutex<WorkerMailbox>>,
+) needs { std.sys.Process, MacSys } {
+    defer std.sync.Shared.release_mutex(move mailbox)
+
+    loop {
+        let next_job = try maint_jobs.recv()
         let .Ok(job) = next_job else { break }
-        execute_worker_job(move job, home, mailbox.share(), cancel.share())
+        execute_maintenance_job(job, mailbox.share())
     }
 }
 
@@ -30,8 +43,10 @@ priv fn shell_spec(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     }
     sh.window_with(ui.app.MAIN, "Blood Clean", win_spec)
     sh.every("telemetry", std.time.millis(1500), Msg.TickTelemetry)
-    if s.is_scanning {
+    if s.is_scanning || s.is_running_maint {
         sh.every("scan_poll", std.time.millis(75), Msg.PollScan)
+    }
+    if s.is_scanning {
         sh.frame()
     }
 }
@@ -41,30 +56,32 @@ priv fn draw_app(_win: ui.app.Main, s: AppState, mut v: ui.View<Msg>) {
     let root_bg = v.style(ui.Style { bg: .Some(p.canvas) })
 
     v.stack("app_root", ui.Box { w: .Fill, h: .Fill, style: root_bg }) { mut v =>
-        // Native macOS keyboard shortcuts (Cmd+1..6, Cmd+R, Cmd+Shift+D for theme, Esc)
+        // Native macOS keyboard shortcuts (disabled while confirmation modal is open)
         let cmd_mod = ui.Mods { cmd: true }
         let cmd_shift_mod = ui.Mods { cmd: true, shift: true }
         let no_mod = ui.Mods {}
-        v.key(.Char { ch: '1' }, cmd_mod, Msg.SelectTab { tab: .SmartCare })
-        v.key(.Char { ch: '2' }, cmd_mod, Msg.SelectTab { tab: .Cleanup })
-        v.key(.Char { ch: '3' }, cmd_mod, Msg.SelectTab { tab: .SpaceLens })
-        v.key(.Char { ch: '4' }, cmd_mod, Msg.SelectTab { tab: .MyClutter })
-        v.key(.Char { ch: '5' }, cmd_mod, Msg.SelectTab { tab: .Applications })
-        v.key(.Char { ch: '6' }, cmd_mod, Msg.SelectTab { tab: .Performance })
-        v.key(.Char { ch: 'd' }, cmd_shift_mod, Msg.ToggleTheme)
-        let refresh_msg = match s.tab {
-            .SmartCare => Msg.StartSmartCare
-            .Cleanup => Msg.StartJunkScan
-            .SpaceLens => Msg.StartSpaceLens { preset: 0 }
-            .MyClutter => Msg.StartClutterScan
-            .Applications => Msg.StartAppsScan
-            .Performance => Msg.RefreshPerformance
-        }
-        v.key(.Char { ch: 'r' }, cmd_mod, refresh_msg)
         if !(s.confirm is .None) {
             v.key(.Escape, no_mod, Msg.CancelConfirm)
-        } else if s.is_scanning {
-            v.key(.Escape, no_mod, Msg.CancelScan)
+        } else {
+            v.key(.Char { ch: '1' }, cmd_mod, Msg.SelectTab { tab: .SmartCare })
+            v.key(.Char { ch: '2' }, cmd_mod, Msg.SelectTab { tab: .Cleanup })
+            v.key(.Char { ch: '3' }, cmd_mod, Msg.SelectTab { tab: .SpaceLens })
+            v.key(.Char { ch: '4' }, cmd_mod, Msg.SelectTab { tab: .MyClutter })
+            v.key(.Char { ch: '5' }, cmd_mod, Msg.SelectTab { tab: .Applications })
+            v.key(.Char { ch: '6' }, cmd_mod, Msg.SelectTab { tab: .Performance })
+            v.key(.Char { ch: 'd' }, cmd_shift_mod, Msg.ToggleTheme)
+            let refresh_msg = match s.tab {
+                .SmartCare => Msg.StartSmartCare
+                .Cleanup => Msg.StartJunkScan
+                .SpaceLens => Msg.RescanSpaceLens
+                .MyClutter => Msg.StartClutterScan
+                .Applications => Msg.StartAppsScan
+                .Performance => Msg.RefreshPerformance
+            }
+            v.key(.Char { ch: 'r' }, cmd_mod, refresh_msg)
+            if s.is_scanning {
+                v.key(.Escape, no_mod, Msg.CancelScan)
+            }
         }
 
         v.row("main_split", ui.Box { w: .Fill, h: .Fill, gap: 0.0f32 }) { mut v =>
@@ -109,16 +126,20 @@ priv fn draw_confirm_dialog(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             let desc = st_body(mut v, p, FS_BASE)
             v.text("d", confirm_description(s), desc)
 
+            let has_perm_trash = (s.confirm is .CleanSelectedJunk || s.confirm is .CleanSmartCare)
+                && s.junk.has_selected_trash_entries()
             let badge_lbl = if s.dry_run {
                 "Dry Run is active. No files will change on disk."
             } else if s.confirm is .EmptyUserTrash {
                 "This action is permanent. Emptied Trash items cannot be restored."
+            } else if has_perm_trash {
+                "Selected Trash Bins items are permanently deleted. Other items move to Finder Trash."
             } else {
                 "Items move to Finder Trash and can be restored later."
             }
             let tone: ui.kit.FeedbackTone = if s.dry_run {
                 .Info
-            } else if s.confirm is .EmptyUserTrash {
+            } else if s.confirm is .EmptyUserTrash || has_perm_trash {
                 .Danger
             } else {
                 .Ok
@@ -163,26 +184,26 @@ priv fn confirm_title(s: AppState) -> str {
         .UninstallSelectedApp => {
             if s.dry_run {
                 "Preview app uninstall"
-            } else if s.selected_app_idx < s.apps.apps.len() {
-                "Move \"${s.apps.apps[s.selected_app_idx].name}\" to Trash?"
+            } else if !s.confirm_target_name.is_empty() {
+                "Move \"${s.confirm_target_name}\" to Trash?"
             } else {
                 "Move application to Trash?"
             }
         }
-        .TrashSpaceEntry { idx } => {
+        .TrashSpaceEntry { .. } => {
             if s.dry_run {
                 "Preview item removal"
-            } else if idx < s.space.entries.len() {
-                "Move \"${s.space.entries[idx].name}\" to Trash?"
+            } else if !s.confirm_target_name.is_empty() {
+                "Move \"${s.confirm_target_name}\" to Trash?"
             } else {
                 "Move item to Trash?"
             }
         }
-        .TrashLaunchItem { idx } => {
+        .TrashLaunchItem { .. } => {
             if s.dry_run {
                 "Preview background item removal"
-            } else if idx < s.perf.launch_items.len() {
-                "Move \"${s.perf.launch_items[idx].label}\" to Trash?"
+            } else if !s.confirm_target_name.is_empty() {
+                "Move \"${s.confirm_target_name}\" to Trash?"
             } else {
                 "Move background item to Trash?"
             }
@@ -194,29 +215,26 @@ priv fn confirm_title(s: AppState) -> str {
 priv fn confirm_description(s: AppState) -> str {
     match s.confirm {
         .None => ""
-        .CleanSmartCare => "Processes selected System Junk (${format_bytes(s.junk.selected_bytes)}), duplicate copies, and selected Downloads installers."
+        .CleanSmartCare => "Processes selected System Junk (${format_bytes(s.junk.selected_bytes)}) and selected My Clutter items (${format_bytes(s.clutter.selected_bytes())})."
         .CleanSelectedJunk => "Selected System Junk totals ${format_bytes(s.junk.selected_bytes)}. Protected macOS system folders and credentials are always skipped."
         .CleanSelectedClutter => "Selected clutter totals ${format_bytes(s.clutter.selected_bytes())}. Files marked Original remain untouched."
         .UninstallSelectedApp => {
-            if s.selected_app_idx < s.apps.apps.len() {
-                let app = s.apps.apps[s.selected_app_idx]
-                "Target: ${app.name} (${format_bytes(app.bundle_bytes)}) and selected ~/Library leftovers."
+            if !s.confirm_target_path.is_empty() {
+                "Target: ${s.confirm_target_name} (${format_bytes(s.confirm_target_size)}) and selected ~/Library leftovers."
             } else {
                 "No application selected."
             }
         }
-        .TrashSpaceEntry { idx } => {
-            if idx < s.space.entries.len() {
-                let ent = s.space.entries[idx]
-                "Target: ${shorten_home(ent.path, s.home)} (${format_bytes(ent.size_bytes)})."
+        .TrashSpaceEntry { .. } => {
+            if !s.confirm_target_path.is_empty() {
+                "Target: ${shorten_home(s.confirm_target_path, s.home)} (${format_bytes(s.confirm_target_size)})."
             } else {
                 "No entry selected."
             }
         }
-        .TrashLaunchItem { idx } => {
-            if idx < s.perf.launch_items.len() {
-                let it = s.perf.launch_items[idx]
-                "Background item: ${shorten_home(it.path, s.home)}."
+        .TrashLaunchItem { .. } => {
+            if !s.confirm_target_path.is_empty() {
+                "Background item: ${shorten_home(s.confirm_target_path, s.home)}."
             } else {
                 "No background item selected."
             }
@@ -254,9 +272,49 @@ priv fn remove_at_if_present<T>(mut v: Vec<T>, idx: u64) -> bool {
     (try v.remove(idx)).is_ok()
 }
 
-priv fn execute_confirmed_action(mut s: AppState) needs { std.sys.Process, MacSys, MacUiSys } {
+priv fn find_app_idx_by_path(apps: Vec<InstalledApp>, path: str) -> Option<u64> {
+    for i in 0..apps.len() {
+        if apps[i].path == path { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_space_idx_by_path(entries: Vec<SpaceEntry>, path: str) -> Option<u64> {
+    for i in 0..entries.len() {
+        if entries[i].path == path { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_launch_idx_by_path(items: Vec<LaunchItem>, path: str) -> Option<u64> {
+    for i in 0..items.len() {
+        if items[i].path == path { return .Some(i) }
+    }
+    .None
+}
+
+priv fn snap_app_selection_to_filter(mut s: AppState) {
+    if s.selected_app_idx < s.apps.apps.len() && app_matches_filter(s.apps.apps[s.selected_app_idx], s.apps_filter) {
+        return
+    }
+    for ai in 0..s.apps.apps.len() {
+        if app_matches_filter(s.apps.apps[ai], s.apps_filter) {
+            s.selected_app_idx = ai
+            return
+        }
+    }
+    s.selected_app_idx = 0
+}
+
+priv fn execute_confirmed_action(mut s: AppState) needs { MacSys, MacUiSys } {
     let act = s.confirm
+    let target_path = s.confirm_target_path.clone()
+    let target_name = s.confirm_target_name.clone()
+    let target_size = s.confirm_target_size
     s.confirm = .None
+    s.confirm_target_path = ""
+    s.confirm_target_name = ""
+    s.confirm_target_size = 0
 
     match act {
         .None => return
@@ -271,7 +329,7 @@ priv fn execute_confirmed_action(mut s: AppState) needs { std.sys.Process, MacSy
             fail_cnt += j_fail
             freed += j_freed
 
-            // 2. Selected Clutter items (duplicates + installers + large files)
+            // 2. Selected Clutter items (deduplicated across duplicates, installers, and large files)
             let (c_ok, c_fail, c_freed) = clean_selected_clutter(mut s)
             ok_cnt += c_ok
             fail_cnt += c_fail
@@ -280,9 +338,9 @@ priv fn execute_confirmed_action(mut s: AppState) needs { std.sys.Process, MacSy
             s.perf.disk = get_disk_stats("/")
             s.banner_is_error = fail_cnt > 0 && ok_cnt == 0
             s.banner_text = if s.dry_run {
-                "Preview: would move ${format_plural(ok_cnt, "item", "items")} to Trash (${format_bytes(freed)})."
+                "Preview: would process ${format_plural(ok_cnt, "item", "items")} (${format_bytes(freed)})."
             } else {
-                "Moved ${format_plural(ok_cnt, "item", "items")} to Finder Trash (${format_bytes(freed)})${if fail_cnt > 0 { " · $fail_cnt skipped" } else { "" }}."
+                "Cleaned ${format_plural(ok_cnt, "item", "items")} (${format_bytes(freed)})${if fail_cnt > 0 { " · $fail_cnt skipped" } else { "" }}."
             }
         }
         .CleanSelectedJunk => {
@@ -290,9 +348,9 @@ priv fn execute_confirmed_action(mut s: AppState) needs { std.sys.Process, MacSy
             s.perf.disk = get_disk_stats("/")
             s.banner_is_error = fail_cnt > 0 && ok_cnt == 0
             s.banner_text = if s.dry_run {
-                "Preview: would move ${format_plural(ok_cnt, "junk item", "junk items")} (${format_bytes(freed)}) to Trash."
+                "Preview: would process ${format_plural(ok_cnt, "junk item", "junk items")} (${format_bytes(freed)})."
             } else {
-                "Moved ${format_plural(ok_cnt, "junk item", "junk items")} (${format_bytes(freed)}) to Finder Trash${if fail_cnt > 0 { " · $fail_cnt skipped" } else { "" }}."
+                "Cleaned ${format_plural(ok_cnt, "junk item", "junk items")} (${format_bytes(freed)})${if fail_cnt > 0 { " · $fail_cnt skipped" } else { "" }}."
             }
         }
         .CleanSelectedClutter => {
@@ -306,26 +364,33 @@ priv fn execute_confirmed_action(mut s: AppState) needs { std.sys.Process, MacSy
             }
         }
         .UninstallSelectedApp => {
-            if s.selected_app_idx >= s.apps.apps.len() { return }
-            let idx = s.selected_app_idx
+            let .Some(idx) = find_app_idx_by_path(s.apps.apps, target_path) else {
+                s.banner_is_error = true
+                s.banner_text = "Selected application is no longer in the list. Rescan Applications and try again."
+                return
+            }
             let app_name = s.apps.apps[idx].name.clone()
             let app_path = s.apps.apps[idx].path.clone()
             let app_size = s.apps.apps[idx].bundle_bytes
             let dry = s.dry_run
             let home = s.home.clone()
 
-            let ok_cnt: u64 = 0
-            let fail_cnt: u64 = 0
-            let freed: u64 = 0
-
             let rec = safe_trash_item(app_path, app_size, home, dry)
-            if rec.ok {
-                ok_cnt += 1
-                freed += rec.bytes_freed
-            } else {
-                fail_cnt += 1
-            }
+            let app_ok = rec.ok
+            let app_err = rec.message.clone()
+            let app_freed = rec.bytes_freed
             s.push_audit(move rec)
+
+            // Never delete ~/Library leftovers if the main .app bundle could not be moved to Trash.
+            if !app_ok {
+                s.banner_is_error = true
+                s.banner_text = "Could not move $app_name to Trash: $app_err. Quit the app or check administrator permissions."
+                return
+            }
+
+            let ok_cnt: u64 = 1
+            let fail_cnt: u64 = 0
+            let freed: u64 = app_freed
 
             let lf_len = s.apps.apps[idx].leftovers.len()
             for li in 0..lf_len {
@@ -342,85 +407,81 @@ priv fn execute_confirmed_action(mut s: AppState) needs { std.sys.Process, MacSy
                 s.push_audit(move lrec)
             }
 
-            if !dry && ok_cnt > 0 {
+            if !dry {
                 let _ = remove_at_if_present(mut s.apps.apps, idx)
-                if s.selected_app_idx >= s.apps.apps.len() && !s.apps.apps.is_empty() {
-                    s.selected_app_idx = s.apps.apps.len() - 1
-                }
+                s.apps.recompute_totals()
+                snap_app_selection_to_filter(mut s)
             }
             s.perf.disk = get_disk_stats("/")
-            s.banner_is_error = fail_cnt > 0 && ok_cnt == 0
+            s.banner_is_error = false
             s.banner_text = if dry {
                 "Preview: would move $app_name and selected leftovers (${format_bytes(freed)}) to Trash."
             } else {
-                "Moved $app_name (${format_plural(ok_cnt, "item", "items")}, ${format_bytes(freed)}) to Finder Trash."
+                "Moved $app_name (${format_plural(ok_cnt, "item", "items")}, ${format_bytes(freed)}) to Finder Trash${if fail_cnt > 0 { " · $fail_cnt skipped" } else { "" }}."
             }
         }
-        .TrashSpaceEntry { idx } => {
-            if idx >= s.space.entries.len() { return }
-            let path = s.space.entries[idx].path.clone()
-            let size = s.space.entries[idx].size_bytes
-            let name = s.space.entries[idx].name.clone()
-            let rec = safe_trash_item(path, size, s.home, s.dry_run)
+        .TrashSpaceEntry { .. } => {
+            if target_path.is_empty() { return }
+            let rec = safe_trash_item(target_path, target_size, s.home, s.dry_run)
             let ok = rec.ok
             let msg = rec.message.clone()
             s.push_audit(move rec)
             if ok && !s.dry_run {
-                let _ = remove_at_if_present(mut s.space.entries, idx)
-                s.space.bubbles = layout_space_bubbles(s.space.entries, 360.0f32, 320.0f32)
+                if find_space_idx_by_path(s.space.entries, target_path) is .Some(idx) {
+                    let _ = remove_at_if_present(mut s.space.entries, idx)
+                }
                 s.selected_space_idx = .None
                 s.perf.disk = get_disk_stats("/")
             }
             s.banner_is_error = !ok
             s.banner_text = if ok {
                 if s.dry_run {
-                    "Preview: would move $name (${format_bytes(size)}) to Trash."
+                    "Preview: would move $target_name (${format_bytes(target_size)}) to Trash."
                 } else {
-                    "Moved $name (${format_bytes(size)}) to Finder Trash."
+                    "Moved $target_name (${format_bytes(target_size)}) to Finder Trash."
                 }
             } else {
-                "Could not move $name to Trash: $msg."
+                "Could not move $target_name to Trash: $msg."
             }
         }
-        .TrashLaunchItem { idx } => {
-            if idx >= s.perf.launch_items.len() { return }
-            let path = s.perf.launch_items[idx].path.clone()
-            let size = s.perf.launch_items[idx].size_bytes
-            let label = s.perf.launch_items[idx].label.clone()
-            let rec = safe_trash_item(path, size, s.home, s.dry_run)
+        .TrashLaunchItem { .. } => {
+            if target_path.is_empty() { return }
+            let rec = safe_trash_item(target_path, target_size, s.home, s.dry_run)
             let ok = rec.ok
             let msg = rec.message.clone()
             s.push_audit(move rec)
             if ok && !s.dry_run {
-                let _ = remove_at_if_present(mut s.perf.launch_items, idx)
+                if find_launch_idx_by_path(s.perf.launch_items, target_path) is .Some(idx) {
+                    let _ = remove_at_if_present(mut s.perf.launch_items, idx)
+                }
             }
             s.banner_is_error = !ok
             s.banner_text = if ok {
                 if s.dry_run {
-                    "Preview: would move background item $label to Trash."
+                    "Preview: would move background item $target_name to Trash."
                 } else {
-                    "Moved background item $label to Finder Trash."
+                    "Moved background item $target_name to Finder Trash."
                 }
             } else {
-                "Could not move background item $label to Trash: $msg."
+                "Could not move background item $target_name to Trash: $msg."
             }
         }
         .EmptyUserTrash => {
-            let res = run_maintenance_task(.EmptyTrash, s.dry_run)
-            s.banner_is_error = !res.ok
-            s.banner_text = "${res.task_name}: ${res.detail}"
-            s.last_maintenance = .Some(move res)
-            s.perf.disk = get_disk_stats("/")
+            s.is_running_maint = true
+            s.pending_maint = .Some(MaintenanceJob { task: .EmptyTrash, dry_run: s.dry_run })
+            s.banner_is_error = false
+            s.banner_text = if s.dry_run { "Previewing Empty User Trash…" } else { "Emptying User Trash…" }
         }
     }
 }
 
-priv fn clean_selected_junk(mut s: AppState) -> (u64, u64, u64) needs { MacUiSys } {
+priv fn clean_selected_junk(mut s: AppState) -> (u64, u64, u64) needs { MacSys, MacUiSys } {
     let ok_cnt: u64 = 0
     let fail_cnt: u64 = 0
     let freed: u64 = 0
     let dry = s.dry_run
     let home = s.home.clone()
+    let seen_paths: Set<str> = Set.new()
 
     for ci in 0..s.junk.categories.len() {
         let kept: Vec<JunkItem> = []
@@ -430,8 +491,18 @@ priv fn clean_selected_junk(mut s: AppState) -> (u64, u64, u64) needs { MacUiSys
                 kept.push(move item)
                 continue
             }
-            let rec = safe_trash_item(item.path, item.size_bytes, home, dry)
+            let key = ascii_lower(normalize_lexical_path(item.path))
+            if seen_paths.contains(key) {
+                if dry { kept.push(move item) }
+                continue
+            }
+            let rec = if item.is_trash_entry {
+                safe_remove_trash_entry(item.path, item.size_bytes, home, dry)
+            } else {
+                safe_trash_item(item.path, item.size_bytes, home, dry)
+            }
             if rec.ok {
+                let _ = seen_paths.insert(move key)
                 ok_cnt += 1
                 freed += rec.bytes_freed
                 s.push_audit(move rec)
@@ -450,23 +521,30 @@ priv fn clean_selected_junk(mut s: AppState) -> (u64, u64, u64) needs { MacUiSys
     (ok_cnt, fail_cnt, freed)
 }
 
-priv fn clean_selected_clutter(mut s: AppState) -> (u64, u64, u64) needs { MacUiSys } {
+priv fn clean_selected_clutter(mut s: AppState) -> (u64, u64, u64) needs { MacSys, MacUiSys } {
     let ok_cnt: u64 = 0
     let fail_cnt: u64 = 0
     let freed: u64 = 0
     let dry = s.dry_run
     let home = s.home.clone()
+    let trashed: Set<str> = Set.new()
 
     // Large files
     let kept_large: Vec<ClutterFile> = []
     let orig_large = std.mem.take(mut s.clutter.large_files)
     for f in move orig_large {
+        let key = ascii_lower(normalize_lexical_path(f.path))
         if !f.selected {
             kept_large.push(move f)
             continue
         }
+        if trashed.contains(key) {
+            if dry { kept_large.push(move f) }
+            continue
+        }
         let rec = safe_trash_item(f.path, f.size_bytes, home, dry)
         if rec.ok {
+            let _ = trashed.insert(move key)
             ok_cnt += 1
             freed += rec.bytes_freed
             s.push_audit(move rec)
@@ -483,12 +561,18 @@ priv fn clean_selected_clutter(mut s: AppState) -> (u64, u64, u64) needs { MacUi
     let kept_inst: Vec<ClutterFile> = []
     let orig_inst = std.mem.take(mut s.clutter.installers)
     for f in move orig_inst {
+        let key = ascii_lower(normalize_lexical_path(f.path))
+        if trashed.contains(key) {
+            if dry { kept_inst.push(move f) }
+            continue
+        }
         if !f.selected {
             kept_inst.push(move f)
             continue
         }
         let rec = safe_trash_item(f.path, f.size_bytes, home, dry)
         if rec.ok {
+            let _ = trashed.insert(move key)
             ok_cnt += 1
             freed += rec.bytes_freed
             s.push_audit(move rec)
@@ -509,12 +593,18 @@ priv fn clean_selected_clutter(mut s: AppState) -> (u64, u64, u64) needs { MacUi
         let hshort = grp.hash_short.clone()
         let kept_copies: Vec<DuplicateCopy> = []
         for cp in move grp.copies {
+            let key = ascii_lower(normalize_lexical_path(cp.path))
+            if trashed.contains(key) {
+                if dry { kept_copies.push(move cp) }
+                continue
+            }
             if !cp.selected {
                 kept_copies.push(move cp)
                 continue
             }
             let rec = safe_trash_item(cp.path, fsz, home, dry)
             if rec.ok {
+                let _ = trashed.insert(move key)
                 ok_cnt += 1
                 freed += rec.bytes_freed
                 s.push_audit(move rec)
@@ -537,6 +627,25 @@ priv fn clean_selected_clutter(mut s: AppState) -> (u64, u64, u64) needs { MacUi
     }
     s.clutter.duplicate_groups = move kept_groups
 
+    // Also prune any unselected large_files/installers whose path was trashed via another list.
+    if !dry && !trashed.is_empty() {
+        let rem_large: Vec<ClutterFile> = []
+        let cur_large = std.mem.take(mut s.clutter.large_files)
+        for f in move cur_large {
+            let k = ascii_lower(normalize_lexical_path(f.path))
+            if !trashed.contains(k) { rem_large.push(move f) }
+        }
+        s.clutter.large_files = move rem_large
+
+        let rem_inst: Vec<ClutterFile> = []
+        let cur_inst = std.mem.take(mut s.clutter.installers)
+        for f in move cur_inst {
+            let k = ascii_lower(normalize_lexical_path(f.path))
+            if !trashed.contains(k) { rem_inst.push(move f) }
+        }
+        s.clutter.installers = move rem_inst
+    }
+
     // Recompute clutter summary counters
     let tl: u64 = 0
     for f in s.clutter.large_files { tl += f.size_bytes }
@@ -557,17 +666,20 @@ priv fn drain_mailbox(
 ) {
     let drained: Vec<WorkerEvent> = []
     let is_active = false
+    let maint_active = false
     let lbl = ""
     let pct = 0.0f32
 
     mailbox.with_mutex { mut m =>
         is_active = m.active
+        maint_active = m.maint_active
         lbl = m.status_label.clone()
         pct = m.progress_pct
         drained = std.mem.take(mut m.events)
     }
 
     s.is_scanning = is_active
+    s.is_running_maint = maint_active
     if !lbl.is_empty() { s.scan_label = move lbl }
     s.scan_progress = pct
 
@@ -596,7 +708,7 @@ priv fn drain_mailbox(
             .AppsDone { report } => {
                 s.apps = move report
                 s.has_apps_scan = true
-                s.selected_app_idx = 0
+                snap_app_selection_to_filter(mut s)
             }
             .SmartCareDone { junk, clutter, apps, perf } => {
                 s.junk = move junk
@@ -608,7 +720,13 @@ priv fn drain_mailbox(
                 s.has_apps_scan = true
                 s.has_smart_care = true
                 s.selected_junk_cat = 0
-                s.selected_app_idx = 0
+                snap_app_selection_to_filter(mut s)
+            }
+            .MaintenanceDone { result, disk } => {
+                s.perf.disk = disk
+                s.banner_is_error = !result.ok
+                s.banner_text = "${result.task_name}: ${result.detail}"
+                s.last_maintenance = .Some(move result)
             }
         }
     }
@@ -654,34 +772,40 @@ pub fn main() -> u8 {
         }
 
         let mailbox = std.sync.Shared.new_mutex(WorkerMailbox {})
-        let cancel = std.sync.Shared.new_atomic(false)
-        let jobs = std.sync.Channel.new<ScanJob>(8)
+        let active_gen = std.sync.Shared.new_atomic(0u64)
+        let jobs = std.sync.Channel.new<WorkerPacket>(8)
+        let maint_jobs = std.sync.Channel.new<MaintenanceJob>(8)
         defer std.sync.Shared.release_mutex(move mailbox)
-        defer std.sync.Shared.release_atomic(move cancel)
+        defer std.sync.Shared.release_atomic(move active_gen)
         defer std.sync.Channel.release(move jobs)
+        defer std.sync.Channel.release(move maint_jobs)
 
         // Optional synchronous startup scan when invoked with `--autoscan` (e.g., CLI snapshot checks).
         if auto_scan {
             match start_tab {
                 .SmartCare => {
-                    state.junk = scan_system_junk(home, cancel)
+                    state.junk = scan_system_junk(home, active_gen, 0u64)
+                    state.clutter = scan_my_clutter(home, active_gen, 0u64)
+                    state.apps = scan_applications(home, active_gen, 0u64)
                     state.has_junk_scan = true
+                    state.has_clutter_scan = true
+                    state.has_apps_scan = true
                     state.has_smart_care = true
                 }
                 .Cleanup => {
-                    state.junk = scan_system_junk(home, cancel)
+                    state.junk = scan_system_junk(home, active_gen, 0u64)
                     state.has_junk_scan = true
                 }
                 .SpaceLens => {
-                    state.space = scan_space_lens(home, cancel)
+                    state.space = scan_space_lens(home, active_gen, 0u64)
                     state.has_space_scan = true
                 }
                 .MyClutter => {
-                    state.clutter = scan_my_clutter(home, cancel)
+                    state.clutter = scan_my_clutter(home, active_gen, 0u64)
                     state.has_clutter_scan = true
                 }
                 .Applications => {
-                    state.apps = scan_applications(home, cancel)
+                    state.apps = scan_applications(home, active_gen, 0u64)
                     state.has_apps_scan = true
                 }
                 .Performance => ()
@@ -690,7 +814,10 @@ pub fn main() -> u8 {
 
         scope {
             let worker = fork {
-                worker_thread_loop(jobs, home.clone(), mailbox.share(), cancel.share())
+                worker_thread_loop(jobs, home.clone(), mailbox.share(), active_gen.share())
+            }
+            let maint_worker = fork {
+                maint_thread_loop(maint_jobs, mailbox.share())
             }
 
             let runner = ui.app.Runner.open<ui.app.Main, Msg>()
@@ -726,7 +853,7 @@ pub fn main() -> u8 {
                         .TickTelemetry => {
                             s.perf.metrics = get_system_metrics()
                             s.perf.disk = get_disk_stats("/")
-                            if s.tab == .Performance {
+                            if s.tab == .Performance || s.tab == .SmartCare {
                                 s.perf.processes = list_top_processes(28u32)
                             }
                             s.full_disk_access = has_full_disk_access()
@@ -742,6 +869,10 @@ pub fn main() -> u8 {
                         }
                         .StartSpaceLens { preset } => {
                             let target = resolve_space_preset(s.home, preset)
+                            queue_scan(mut s, .SpaceLens { dir: target.clone() }, "Mapping ${shorten_home(target, s.home)}…")
+                        }
+                        .RescanSpaceLens => {
+                            let target = if s.space.root_path.is_empty() { s.home.clone() } else { s.space.root_path.clone() }
                             queue_scan(mut s, .SpaceLens { dir: target.clone() }, "Mapping ${shorten_home(target, s.home)}…")
                         }
                         .SpaceDrillInto { idx } => {
@@ -881,10 +1012,10 @@ pub fn main() -> u8 {
                             s.perf = sample_live_performance(s.home, true)
                         }
                         .RunMaintenance { task } => {
-                            let res = run_maintenance_task(task, s.dry_run)
-                            s.banner_is_error = !res.ok
-                            s.banner_text = "${res.task_name}: ${res.detail}"
-                            s.last_maintenance = .Some(move res)
+                            s.is_running_maint = true
+                            s.pending_maint = .Some(MaintenanceJob { task, dry_run: s.dry_run })
+                            s.banner_is_error = false
+                            s.banner_text = if s.dry_run { "Running maintenance preview…" } else { "Running maintenance task…" }
                         }
                         .RevealLaunchItem { idx } => {
                             if idx < s.perf.launch_items.len() {
@@ -898,9 +1029,42 @@ pub fn main() -> u8 {
                         }
                         .RequestConfirm { action } => {
                             s.confirm = action
+                            s.confirm_target_path = ""
+                            s.confirm_target_name = ""
+                            s.confirm_target_size = 0
+                            match action {
+                                .UninstallSelectedApp => {
+                                    if s.selected_app_idx < s.apps.apps.len() {
+                                        let app = s.apps.apps[s.selected_app_idx]
+                                        s.confirm_target_path = app.path.clone()
+                                        s.confirm_target_name = app.name.clone()
+                                        s.confirm_target_size = app.bundle_bytes
+                                    }
+                                }
+                                .TrashSpaceEntry { idx } => {
+                                    if idx < s.space.entries.len() {
+                                        let ent = s.space.entries[idx]
+                                        s.confirm_target_path = ent.path.clone()
+                                        s.confirm_target_name = ent.name.clone()
+                                        s.confirm_target_size = ent.size_bytes
+                                    }
+                                }
+                                .TrashLaunchItem { idx } => {
+                                    if idx < s.perf.launch_items.len() {
+                                        let it = s.perf.launch_items[idx]
+                                        s.confirm_target_path = it.path.clone()
+                                        s.confirm_target_name = it.label.clone()
+                                        s.confirm_target_size = it.size_bytes
+                                    }
+                                }
+                                _ => ()
+                            }
                         }
                         .CancelConfirm => {
                             s.confirm = .None
+                            s.confirm_target_path = ""
+                            s.confirm_target_name = ""
+                            s.confirm_target_size = 0
                         }
                         .ExecuteConfirm => {
                             execute_confirmed_action(mut s)
@@ -912,30 +1076,70 @@ pub fn main() -> u8 {
                     }
                 },
             ) {
-                // Dispatch pending scan job or cancellation signal to background worker thread.
+                // Dispatch cancellation by advancing the generation counter past the running job.
                 if state.cancel_requested {
-                    cancel.with { a => a.store(true, .Relaxed) }
+                    state.scan_gen += 1
+                    let next_gen = state.scan_gen
+                    active_gen.with { a => a.store(next_gen, .Relaxed) }
+                    mailbox.with_mutex { mut m =>
+                        m.active = false
+                        m.active_gen = next_gen
+                        m.status_label = "Scan cancelled"
+                    }
                     state.cancel_requested = false
                 }
+                // Dispatch new scan job with monotonic generation id (automatically cancels any prior job).
                 if state.pending_job is .Some(_) {
                     let taken = std.mem.take(mut state.pending_job)
                     if move taken is .Some(job) {
-                        cancel.with { a => a.store(false, .Relaxed) }
-                        mailbox.with_mutex { mut m =>
-                            m.active = true
-                            m.progress_pct = 0.08f32
-                            m.status_label = state.scan_label.clone()
+                        state.scan_gen += 1
+                        let gen = state.scan_gen
+                        active_gen.with { a => a.store(gen, .Relaxed) }
+                        let pkt = WorkerPacket { gen, job: move job }
+                        let sent = jobs.try_send(move pkt).is_ok()
+                        if sent {
+                            mailbox.with_mutex { mut m =>
+                                m.active = true
+                                m.active_gen = gen
+                                m.progress_pct = 0.08f32
+                                m.status_label = state.scan_label.clone()
+                            }
+                        } else {
+                            state.is_scanning = false
+                            state.banner_is_error = true
+                            state.banner_text = "Scan queue is busy. Wait for the current scan to finish and try again."
                         }
-                        let _ = jobs.try_send(move job)
                     }
                 }
-                // Always drain completed scan results immediately between turns.
+                // Dispatch maintenance task onto dedicated background worker.
+                if state.pending_maint is .Some(_) {
+                    let taken_m = std.mem.take(mut state.pending_maint)
+                    if move taken_m is .Some(mjob) {
+                        mailbox.with_mutex { mut m =>
+                            m.maint_active = true
+                        }
+                        let sent_m = maint_jobs.try_send(mjob).is_ok()
+                        if !sent_m {
+                            mailbox.with_mutex { mut m =>
+                                m.maint_active = false
+                            }
+                            state.is_running_maint = false
+                            state.banner_is_error = true
+                            state.banner_text = "Maintenance queue is busy. Try again in a moment."
+                        }
+                    }
+                }
+                // Always drain completed scan & maintenance results immediately between turns.
                 drain_mailbox(mut state, mailbox)
             }
 
-            cancel.with { a => a.store(true, .Relaxed) }
+            state.scan_gen += 1
+            let stop_gen = state.scan_gen
+            active_gen.with { a => a.store(stop_gen, .Relaxed) }
             std.sync.Channel.close(jobs)
+            std.sync.Channel.close(maint_jobs)
             let _ = std.tasks.Task.join_ok(move worker)
+            let _ = std.tasks.Task.join_ok(move maint_worker)
         }
 
         0u8

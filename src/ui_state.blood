@@ -53,6 +53,7 @@ pub enum Msg {
     StartSmartCare
     StartJunkScan
     StartSpaceLens { preset: u64 }
+    RescanSpaceLens
     SpaceDrillInto { idx: u64 }
     SpaceGoUp
     StartClutterScan
@@ -110,12 +111,15 @@ pub struct AppState {
     pub clutter_tab: ClutterSubTab = .Duplicates
     pub apps_filter: AppsFilter = .All
 
-    // Live scanning status
+    // Live scanning & maintenance status
     pub is_scanning: bool = false
+    pub scan_gen: u64 = 0
     pub scan_label: str = "Ready to inspect your Mac"
     pub scan_progress: f32 = 0.0f32
     pub pending_job: Option<ScanJob> = .None
     pub cancel_requested: bool = false
+    pub is_running_maint: bool = false
+    pub pending_maint: Option<MaintenanceJob> = .None
 
     // Smart Care completion flag
     pub has_smart_care: bool = false
@@ -141,8 +145,11 @@ pub struct AppState {
     pub perf: PerformanceSnapshot = PerformanceSnapshot {}
     pub last_maintenance: Option<MaintenanceResult> = .None
 
-    // Safety dialog, banner & audit log
+    // Safety dialog, pinned target snapshot, banner & audit log
     pub confirm: ConfirmAction = .None
+    pub confirm_target_path: str = ""
+    pub confirm_target_name: str = ""
+    pub confirm_target_size: u64 = 0
     pub banner_text: str = ""
     pub banner_is_error: bool = false
     pub audit_log: Vec<CleanRecord> = []
@@ -160,7 +167,7 @@ pub fn NavTab.title(t: NavTab) -> str {
 }
 
 pub fn AppState.smart_care_reclaimable(s: AppState) -> u64 {
-    s.junk.selected_bytes + s.clutter.total_duplicate_wasted + s.clutter.total_installer_bytes
+    s.junk.selected_bytes + s.clutter.selected_bytes()
 }
 
 pub fn AppState.push_audit(mut s: AppState, move rec: CleanRecord) {

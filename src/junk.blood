@@ -1,6 +1,6 @@
 /// Module 1: System Junk & Cache Cleaner engine.
 /// Discovers reclaimable caches, logs, developer artifacts, browser caches, AI model caches,
-/// and user Trash items without touching user documents or sensitive credentials.
+/// and user Trash items without overlapping paths or double-counting across categories.
 namespace blood_clean
 
 @derive(Copy, Eq)
@@ -55,6 +55,17 @@ pub fn JunkCategory.selected_count(c: JunkCategory) -> u64 {
     n
 }
 
+pub fn JunkScanReport.has_selected_trash_entries(r: JunkScanReport) -> bool {
+    for cat in r.categories {
+        for item in cat.items {
+            if item.selected && item.is_trash_entry {
+                return true
+            }
+        }
+    }
+    false
+}
+
 pub fn JunkScanReport.recompute_totals(mut r: JunkScanReport) {
     let total: u64 = 0
     let sel: u64 = 0
@@ -86,46 +97,18 @@ priv struct CategoryMeta {
     risk: JunkRisk
 }
 
-/// Scans all macOS junk categories safely under the user's home directory.
+/// Scans all macOS junk categories safely under the user's home directory without double-counting.
 pub fn scan_system_junk(
     home: str,
-    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    active_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    gen: u64,
 ) -> JunkScanReport needs { std.sys.Fs, MacSys } {
     let t0 = std.perf.now_ns()
-    let cats: Vec<JunkCategory> = []
+    let claimed: Set<str> = Set.new()
+    let claimed_parents: Set<str> = Set.new()
+    let caches_dir = "$home/Library/Caches"
 
-    // 1. User Application Caches
-    let user_caches = scan_dir_children_as_category(
-        CategoryMeta {
-            id: "user_caches",
-            title: "User App Caches",
-            subtitle: "Temporary data stored by macOS apps that regenerates automatically",
-            badge: "Safe",
-            risk: .Safe,
-        },
-        "$home/Library/Caches",
-        true,
-        false,
-        cancel,
-    )
-    cats.push(move user_caches)
-
-    // 2. User System & App Logs
-    let user_logs = scan_dir_children_as_category(
-        CategoryMeta {
-            id: "user_logs",
-            title: "User App Logs",
-            subtitle: "Diagnostic logs and crash reports accumulated by desktop apps",
-            badge: "Safe",
-            risk: .Safe,
-        },
-        "$home/Library/Logs",
-        true,
-        false,
-        cancel,
-    )
-    cats.push(move user_logs)
-
+    // Scan dedicated categories first so their paths are excluded from generic User App Caches.
     // 3. Xcode & Apple Developer Junk
     let xcode_roots: Vec<(str, str)> = [
         ("Xcode DerivedData", "$home/Library/Developer/Xcode/DerivedData"),
@@ -145,9 +128,12 @@ pub fn scan_system_junk(
         },
         xcode_roots,
         true,
-        cancel,
+        caches_dir,
+        mut claimed,
+        mut claimed_parents,
+        active_gen,
+        gen,
     )
-    cats.push(move xcode_cat)
 
     // 4. Developer Package Caches
     let dev_roots: Vec<(str, str)> = [
@@ -173,9 +159,12 @@ pub fn scan_system_junk(
         },
         dev_roots,
         true,
-        cancel,
+        caches_dir,
+        mut claimed,
+        mut claimed_parents,
+        active_gen,
+        gen,
     )
-    cats.push(move dev_cat)
 
     // 5. Browser Caches (strictly cache folders, never bookmarks/cookies/profiles)
     let browser_roots: Vec<(str, str)> = [
@@ -196,9 +185,12 @@ pub fn scan_system_junk(
         },
         browser_roots,
         true,
-        cancel,
+        caches_dir,
+        mut claimed,
+        mut claimed_parents,
+        active_gen,
+        gen,
     )
-    cats.push(move browser_cat)
 
     // 6. AI & Local Model Caches (Review by default so large weights aren't trashed accidentally)
     let ai_roots: Vec<(str, str)> = [
@@ -218,25 +210,77 @@ pub fn scan_system_junk(
         },
         ai_roots,
         false,
-        cancel,
+        caches_dir,
+        mut claimed,
+        mut claimed_parents,
+        active_gen,
+        gen,
     )
-    cats.push(move ai_cat)
 
-    // 7. User Trash
+    // 1. User Application Caches (excludes paths already owned by Xcode, Dev, and Browser categories)
+    let user_caches = scan_dir_children_as_category(
+        CategoryMeta {
+            id: "user_caches",
+            title: "User App Caches",
+            subtitle: "Temporary data stored by macOS apps that regenerates automatically",
+            badge: "Safe",
+            risk: .Safe,
+        },
+        caches_dir,
+        true,
+        false,
+        claimed,
+        claimed_parents,
+        active_gen,
+        gen,
+    )
+
+    // 2. User System & App Logs
+    let empty_set: Set<str> = Set.new()
+    let user_logs = scan_dir_children_as_category(
+        CategoryMeta {
+            id: "user_logs",
+            title: "User App Logs",
+            subtitle: "Diagnostic logs and crash reports accumulated by desktop apps",
+            badge: "Safe",
+            risk: .Safe,
+        },
+        "$home/Library/Logs",
+        true,
+        false,
+        empty_set,
+        empty_set,
+        active_gen,
+        gen,
+    )
+
+    // 7. User Trash (unchecked by default because removing Trash entries is permanent)
     let trash_cat = scan_dir_children_as_category(
         CategoryMeta {
             id: "user_trash",
             title: "Trash Bins",
-            subtitle: "Files already placed in your macOS Trash waiting to be emptied",
-            badge: "Trash",
-            risk: .Safe,
+            subtitle: "Files in your macOS Trash (permanently deleted when cleaned)",
+            badge: "Review",
+            risk: .Review,
         },
         "$home/.Trash",
+        false,
         true,
-        true,
-        cancel,
+        empty_set,
+        empty_set,
+        active_gen,
+        gen,
     )
-    cats.push(move trash_cat)
+
+    let cats: Vec<JunkCategory> = [
+        move user_caches,
+        move user_logs,
+        move xcode_cat,
+        move dev_cat,
+        move browser_cat,
+        move ai_cat,
+        move trash_cat,
+    ]
 
     let report = JunkScanReport { categories: move cats }
     report.recompute_totals()
@@ -245,27 +289,87 @@ pub fn scan_system_junk(
     report
 }
 
+priv fn register_claimed_path(
+    path: str,
+    caches_dir: str,
+    mut claimed: Set<str>,
+    mut claimed_parents: Set<str>,
+) {
+    let low_p = ascii_lower(normalize_lexical_path(path))
+    let _ = claimed.insert(low_p.clone())
+
+    let low_caches = "${ascii_lower(normalize_lexical_path(caches_dir))}/"
+    if low_p.starts_with(low_caches) {
+        let rest_start = low_caches.len()
+        // If this path sits two or more levels under ~/Library/Caches (e.g. Google/Chrome),
+        // mark its immediate child dir (~/Library/Caches/Google) so User App Caches splits siblings cleanly.
+        let slash_ix = find_slash_from(low_p, rest_start)
+        if slash_ix > rest_start {
+            let parent_slice: view str = low_p[0..slash_ix]
+            let _ = claimed_parents.insert(parent_slice.to_owned())
+        }
+    }
+}
+
+priv fn find_slash_from(s: str, start: u64) -> u64 {
+    for i in start..s.len() {
+        if s.byte(i) == '/' { return i }
+    }
+    0
+}
+
 priv fn scan_dir_children_as_category(
     move meta: CategoryMeta,
     dir: str,
     default_selected: bool,
     is_trash: bool,
-    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    claimed: Set<str>,
+    claimed_parents: Set<str>,
+    active_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    gen: u64,
 ) -> JunkCategory needs { std.sys.Fs, MacSys } {
     let items: Vec<JunkItem> = []
     let entries = (try std.sys.Fs.list(dir)).ok() ?? []
 
     for entry in entries {
-        if is_cancelled(cancel) { break }
+        if is_cancelled(active_gen, gen) { break }
         if entry.name == ".DS_Store" || entry.name == "." || entry.name == ".." {
             continue
         }
         // Skip our own cache or critical Apple cloud sync stores inside Caches.
-        if entry.name == "CloudKit" || entry.name == "com.apple.bird" || entry.name == "blood" {
+        if !is_trash && (entry.name == "CloudKit" || entry.name == "com.apple.bird" || entry.name == "blood") {
             continue
         }
         let child = join_child(dir, entry.name)
-        let m = measure_path(child, 25_000, 12u32, cancel)
+        let low_child = ascii_lower(normalize_lexical_path(child))
+        if claimed.contains(low_child) {
+            continue
+        }
+        if claimed_parents.contains(low_child) {
+            // Descend one level so non-claimed sibling caches (e.g. Google/GoogleUpdater) stay visible without overlapping Chrome.
+            let sub_entries = (try std.sys.Fs.list(child)).ok() ?? []
+            for sub in sub_entries {
+                if is_cancelled(active_gen, gen) { break }
+                if sub.name == ".DS_Store" || sub.name == "." || sub.name == ".." { continue }
+                let sub_path = join_child(child, sub.name)
+                let low_sub = ascii_lower(normalize_lexical_path(sub_path))
+                if claimed.contains(low_sub) { continue }
+                let m = measure_path(sub_path, 25_000, 12u32, active_gen, gen)
+                if m.allocated_bytes >= 64_000 {
+                    items.push(JunkItem {
+                        name: "${entry.name}/${sub.name}",
+                        path: move sub_path,
+                        size_bytes: m.allocated_bytes,
+                        file_count: m.file_count,
+                        selected: default_selected,
+                        is_trash_entry: false,
+                        note: if m.truncated { "Partial count (large folder)" } else { "" },
+                    })
+                }
+            }
+            continue
+        }
+        let m = measure_path(child, 25_000, 12u32, active_gen, gen)
         if m.allocated_bytes >= 64_000 || is_trash {
             items.push(JunkItem {
                 name: entry.name.clone(),
@@ -304,18 +408,23 @@ priv fn scan_explicit_targets(
     move meta: CategoryMeta,
     targets: Vec<(str, str)>,
     default_selected: bool,
-    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    caches_dir: str,
+    mut claimed: Set<str>,
+    mut claimed_parents: Set<str>,
+    active_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    gen: u64,
 ) -> JunkCategory needs { std.sys.Fs, MacSys } {
     let items: Vec<JunkItem> = []
 
     for t in targets {
-        if is_cancelled(cancel) { break }
+        if is_cancelled(active_gen, gen) { break }
         let label = t.0
         let path = t.1
+        register_claimed_path(path, caches_dir, mut claimed, mut claimed_parents)
         if lstat_path(path) is .None {
             continue
         }
-        let m = measure_path(path, 40_000, 14u32, cancel)
+        let m = measure_path(path, 40_000, 14u32, active_gen, gen)
         if m.allocated_bytes > 0 {
             items.push(JunkItem {
                 name: label.clone(),

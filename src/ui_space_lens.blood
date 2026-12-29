@@ -27,7 +27,7 @@ pub fn draw_space_lens(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     if s.is_scanning {
                         draw_button(mut v, "stop", p, "Stop Scan", .Secondary, .Danger, Msg.CancelScan)
                     } else if s.has_space_scan {
-                        draw_button(mut v, "scan", p, "Rescan", .Secondary, .Neutral, Msg.StartSpaceLens { preset: 0 })
+                        draw_button(mut v, "scan", p, "Rescan", .Secondary, .Neutral, Msg.RescanSpaceLens)
                     }
                 }
             }
@@ -247,7 +247,12 @@ pub fn draw_space_lens(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                                     let n = st_heading(mut v, p, FS_BASE)
                                     let m = st_muted(mut v, p, FS_XS)
                                     v.text("n", truncate_tail(ent.name, 34), n)
-                                    v.text("m", "${format_item_count(ent.file_count)} · ${format_pct(ent.share_pct)}", m)
+                                    let meta_line = if ent.truncated {
+                                        "${format_item_count(ent.file_count)} · ${format_pct(ent.share_pct)} · Partial"
+                                    } else {
+                                        "${format_item_count(ent.file_count)} · ${format_pct(ent.share_pct)}"
+                                    }
+                                    v.text("m", meta_line, m)
                                 }
                                 let rel_bar = (ent.share_pct / max_share).to_f32()
                                 draw_slim_bar(mut v, "bar", p, rel_bar, 80.0f32, acc)

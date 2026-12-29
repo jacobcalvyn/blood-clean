@@ -1,4 +1,4 @@
-/// Background worker coordination so filesystem scans never block the Metal UI thread.
+/// Background worker coordination so filesystem scans and maintenance tasks never block the Metal UI thread.
 namespace blood_clean
 
 pub enum ScanJob {
@@ -7,6 +7,17 @@ pub enum ScanJob {
     SpaceLens { dir: str }
     MyClutter
     Applications
+}
+
+pub struct WorkerPacket {
+    pub gen: u64
+    pub job: ScanJob
+}
+
+@derive(Copy, Eq)
+pub struct MaintenanceJob {
+    pub task: MaintenanceTaskId
+    pub dry_run: bool
 }
 
 pub enum WorkerEvent {
@@ -21,120 +32,172 @@ pub enum WorkerEvent {
         apps: AppsReport
         perf: PerformanceSnapshot
     }
+    MaintenanceDone {
+        result: MaintenanceResult
+        disk: DiskStats
+    }
 }
 
 pub struct WorkerMailbox {
     pub active: bool = false
+    pub active_gen: u64 = 0
+    pub maint_active: bool = false
     pub status_label: str = ""
     pub progress_pct: f32 = 0.0f32
     pub events: Vec<WorkerEvent> = []
 }
 
 /// Runs a requested scan job on a worker thread and publishes results to `mailbox`.
+/// Only clears `mailbox.active` if `pkt.gen` is still the latest active generation,
+/// and never publishes partial/truncated results when cancelled.
 pub fn execute_worker_job(
-    move job: ScanJob,
+    move pkt: WorkerPacket,
     home: str,
     move mailbox: std.sync.Shared<std.sync.Mutex<WorkerMailbox>>,
-    move cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    move active_gen: std.sync.Shared<std.sync.Atomic<u64>>,
 ) needs { std.sys.Fs, MacSys } {
     defer std.sync.Shared.release_mutex(move mailbox)
-    defer std.sync.Shared.release_atomic(move cancel)
+    defer std.sync.Shared.release_atomic(move active_gen)
+    let gen = pkt.gen
 
-    match move job {
+    if is_cancelled(active_gen, gen) {
+        finish_worker_cancelled(mailbox, gen)
+        return
+    }
+
+    match move pkt.job {
         .SmartCare => {
-            set_progress(mailbox, "Scanning caches, logs, and developer files…", 0.12f32)
-            let junk = scan_system_junk(home, cancel)
-            if is_cancelled(cancel) {
-                finish_worker(mailbox)
+            set_progress(mailbox, gen, "Scanning caches, logs, and developer files…", 0.12f32)
+            let junk = scan_system_junk(home, active_gen, gen)
+            if is_cancelled(active_gen, gen) {
+                finish_worker_cancelled(mailbox, gen)
                 return
             }
 
-            set_progress(mailbox, "Finding large files and duplicate copies…", 0.44f32)
-            let clutter = scan_my_clutter(home, cancel)
-            if is_cancelled(cancel) {
-                finish_worker(mailbox)
+            set_progress(mailbox, gen, "Finding large files and duplicate copies…", 0.44f32)
+            let clutter = scan_my_clutter(home, active_gen, gen)
+            if is_cancelled(active_gen, gen) {
+                finish_worker_cancelled(mailbox, gen)
                 return
             }
 
-            set_progress(mailbox, "Scanning installed applications…", 0.76f32)
-            let apps = scan_applications(home, cancel)
-            if is_cancelled(cancel) {
-                finish_worker(mailbox)
+            set_progress(mailbox, gen, "Scanning installed applications…", 0.76f32)
+            let apps = scan_applications(home, active_gen, gen)
+            if is_cancelled(active_gen, gen) {
+                finish_worker_cancelled(mailbox, gen)
                 return
             }
 
-            set_progress(mailbox, "Reading system performance and background items…", 0.94f32)
+            set_progress(mailbox, gen, "Reading system performance and background items…", 0.94f32)
             let perf = sample_live_performance(home, true)
+            if is_cancelled(active_gen, gen) {
+                finish_worker_cancelled(mailbox, gen)
+                return
+            }
 
-            mailbox.with_mutex { mut m =>
-                m.active = false
-                m.progress_pct = 1.0f32
-                m.status_label = "Smart Care complete"
-                m.events.push(.SmartCareDone {
+            publish_scan_result(
+                mailbox,
+                gen,
+                "Smart Care complete",
+                .SmartCareDone {
                     junk: move junk,
                     clutter: move clutter,
                     apps: move apps,
                     perf: move perf,
-                })
-            }
+                },
+            )
         }
         .SystemJunk => {
-            set_progress(mailbox, "Scanning caches, logs, and developer files…", 0.28f32)
-            let junk = scan_system_junk(home, cancel)
-            mailbox.with_mutex { mut m =>
-                m.active = false
-                m.progress_pct = 1.0f32
-                m.status_label = "Cleanup scan complete"
-                m.events.push(.JunkDone { report: move junk })
+            set_progress(mailbox, gen, "Scanning caches, logs, and developer files…", 0.28f32)
+            let junk = scan_system_junk(home, active_gen, gen)
+            if is_cancelled(active_gen, gen) {
+                finish_worker_cancelled(mailbox, gen)
+                return
             }
+            publish_scan_result(mailbox, gen, "Cleanup scan complete", .JunkDone { report: move junk })
         }
         .SpaceLens { dir } => {
-            set_progress(mailbox, "Mapping disk usage in ${shorten_home(dir, home)}…", 0.35f32)
-            let snap = scan_space_lens(dir, cancel)
-            mailbox.with_mutex { mut m =>
-                m.active = false
-                m.progress_pct = 1.0f32
-                m.status_label = "Space Lens updated"
-                m.events.push(.SpaceDone { snapshot: move snap })
+            set_progress(mailbox, gen, "Mapping disk usage in ${shorten_home(dir, home)}…", 0.35f32)
+            let snap = scan_space_lens(dir, active_gen, gen)
+            if is_cancelled(active_gen, gen) {
+                finish_worker_cancelled(mailbox, gen)
+                return
             }
+            publish_scan_result(mailbox, gen, "Space Lens updated", .SpaceDone { snapshot: move snap })
         }
         .MyClutter => {
-            set_progress(mailbox, "Scanning duplicates, large files, and installers…", 0.30f32)
-            let report = scan_my_clutter(home, cancel)
-            mailbox.with_mutex { mut m =>
-                m.active = false
-                m.progress_pct = 1.0f32
-                m.status_label = "Clutter scan complete"
-                m.events.push(.ClutterDone { report: move report })
+            set_progress(mailbox, gen, "Scanning duplicates, large files, and installers…", 0.30f32)
+            let report = scan_my_clutter(home, active_gen, gen)
+            if is_cancelled(active_gen, gen) {
+                finish_worker_cancelled(mailbox, gen)
+                return
             }
+            publish_scan_result(mailbox, gen, "Clutter scan complete", .ClutterDone { report: move report })
         }
         .Applications => {
-            set_progress(mailbox, "Scanning installed apps and ~/Library leftovers…", 0.32f32)
-            let report = scan_applications(home, cancel)
-            mailbox.with_mutex { mut m =>
-                m.active = false
-                m.progress_pct = 1.0f32
-                m.status_label = "Applications scan complete"
-                m.events.push(.AppsDone { report: move report })
+            set_progress(mailbox, gen, "Scanning installed apps and ~/Library leftovers…", 0.32f32)
+            let report = scan_applications(home, active_gen, gen)
+            if is_cancelled(active_gen, gen) {
+                finish_worker_cancelled(mailbox, gen)
+                return
             }
+            publish_scan_result(mailbox, gen, "Applications scan complete", .AppsDone { report: move report })
         }
+    }
+}
+
+/// Runs a maintenance task off the main UI thread so subprocesses and Trash cleanup never freeze frames.
+pub fn execute_maintenance_job(
+    job: MaintenanceJob,
+    move mailbox: std.sync.Shared<std.sync.Mutex<WorkerMailbox>>,
+) needs { std.sys.Process, MacSys } {
+    defer std.sync.Shared.release_mutex(move mailbox)
+    let res = run_maintenance_task(job.task, job.dry_run)
+    let disk = get_disk_stats("/")
+    mailbox.with_mutex { mut m =>
+        m.maint_active = false
+        m.events.push(.MaintenanceDone { result: move res, disk })
     }
 }
 
 priv fn set_progress(
     mailbox: std.sync.Shared<std.sync.Mutex<WorkerMailbox>>,
+    gen: u64,
     label: str,
     pct: f32,
 ) {
     mailbox.with_mutex { mut m =>
-        m.status_label = label.clone()
-        m.progress_pct = pct
+        if m.active_gen == gen {
+            m.status_label = label.clone()
+            m.progress_pct = pct
+        }
     }
 }
 
-priv fn finish_worker(mailbox: std.sync.Shared<std.sync.Mutex<WorkerMailbox>>) {
+priv fn publish_scan_result(
+    mailbox: std.sync.Shared<std.sync.Mutex<WorkerMailbox>>,
+    gen: u64,
+    done_label: str,
+    move event: WorkerEvent,
+) {
     mailbox.with_mutex { mut m =>
-        m.active = false
-        m.status_label = "Scan cancelled"
+        if m.active_gen == gen {
+            m.active = false
+            m.progress_pct = 1.0f32
+            m.status_label = done_label.clone()
+            m.events.push(move event)
+        }
+    }
+}
+
+priv fn finish_worker_cancelled(
+    mailbox: std.sync.Shared<std.sync.Mutex<WorkerMailbox>>,
+    gen: u64,
+) {
+    mailbox.with_mutex { mut m =>
+        if m.active_gen == gen {
+            m.active = false
+            m.status_label = "Scan cancelled"
+        }
     }
 }

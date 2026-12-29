@@ -52,36 +52,143 @@ test "safety guardrails block system, home roots, traversal, and sensitive data"
     assert !validate_trash_target("relative/path", home).is_allowed()
     assert !validate_trash_target("/Users/alice/Library/Caches/../../.ssh", home).is_allowed()
 
+    // Case-insensitive APFS, double-slash, and NUL-byte bypass attempts
+    assert !validate_trash_target("/system/Library/CoreServices", home).is_allowed()
+    assert !validate_trash_target("//System/Library", home).is_allowed()
+    assert !validate_trash_target("/Users/ALICE/.SSH/id_ed25519", home).is_allowed()
+    assert !validate_trash_target("/Users/alice//Documents", home).is_allowed()
+    assert !validate_trash_target("/Users/alice/DOCUMENTS", home).is_allowed()
+    assert !validate_trash_target("/Users/alice/Library/Keychains/login.keychain-db", "/Users/ALICE").is_allowed()
+    assert !validate_trash_target("/Users/alice/Documents\0/safe", home).is_allowed()
+
+    // Trash entry removal strict boundary checks
+    assert validate_trash_entry_removal("/Users/alice/.Trash/old-file.zip", home).is_allowed()
+    assert !validate_trash_entry_removal("/Users/alice/.Trash/.DS_Store", home).is_allowed()
+    assert !validate_trash_entry_removal("/Users/alice/.Trash", home).is_allowed()
+    assert !validate_trash_entry_removal("/Users/alice/Downloads/old-file.zip", home).is_allowed()
+
     // Allowed concrete targets
     assert validate_trash_target("/Users/alice/Library/Caches/com.example.app", home).is_allowed()
     assert validate_trash_target("/Users/alice/Downloads/old-installer.dmg", home).is_allowed()
     assert validate_trash_target("/Applications/Example.app", home).is_allowed()
 }
 
-test "space lens bubble layout produces non-overlapping in-bounds circles" {
-    let entries: Vec<SpaceEntry> = [
-        SpaceEntry { name: "Library", path: "/a", size_bytes: 50_000_000_000, file_count: 1000, is_dir: true, share_pct: 50.0 },
-        SpaceEntry { name: "Applications", path: "/b", size_bytes: 25_000_000_000, file_count: 500, is_dir: true, share_pct: 25.0 },
-        SpaceEntry { name: "Downloads", path: "/c", size_bytes: 15_000_000_000, file_count: 200, is_dir: true, share_pct: 15.0 },
-        SpaceEntry { name: "Movies", path: "/d", size_bytes: 10_000_000_000, file_count: 10, is_dir: true, share_pct: 10.0 },
-    ]
-    let bubbles = layout_space_bubbles(entries, 360.0f32, 320.0f32)
-    assert bubbles.len() == 4
+test "clutter selected_bytes and apps recompute_totals deduplicate overlapping paths" {
+    let dup_path = "/Users/alice/Downloads/Installer.dmg"
+    let report = ClutterReport {
+        large_files: [
+            ClutterFile { name: "Installer.dmg", path: dup_path.clone(), size_bytes: 60_000_000, mtime_secs: 1000, age_label: "Today", kind_tag: "Installer", selected: true },
+        ],
+        installers: [
+            ClutterFile { name: "Installer.dmg", path: dup_path.clone(), size_bytes: 60_000_000, mtime_secs: 1000, age_label: "Today", kind_tag: "Installer", selected: true },
+        ],
+        duplicate_groups: [
+            DuplicateGroup {
+                hash_short: "abc123",
+                file_size: 60_000_000,
+                wasted_bytes: 60_000_000,
+                copies: [
+                    DuplicateCopy { name: "Orig.dmg", path: "/Users/alice/Documents/Orig.dmg", mtime_secs: 500, is_original: true, selected: false },
+                    DuplicateCopy { name: "Installer.dmg", path: dup_path.clone(), mtime_secs: 1000, is_original: false, selected: true },
+                ],
+            },
+        ],
+    }
+    // Same path selected across all 3 lists must only be counted once.
+    assert report.selected_bytes() == 60_000_000
 
-    for i in 0..bubbles.len() {
-        let a = bubbles[i]
-        assert a.cx - a.radius >= 0.0f32
-        assert a.cx + a.radius <= 360.0f32
-        assert a.cy - a.radius >= 0.0f32
-        assert a.cy + a.radius <= 320.0f32
-        for j in (i + 1)..bubbles.len() {
-            let b = bubbles[j]
-            let dx = a.cx - b.cx
-            let dy = a.cy - b.cy
-            let dist_sq = dx * dx + dy * dy
-            let min_d = a.radius + b.radius
-            assert dist_sq >= min_d * min_d
+    let state = AppState {
+        home: "/Users/alice",
+        macos_info: "Apple Silicon",
+        junk: JunkScanReport { selected_bytes: 10_000_000 },
+        clutter: move report,
+    }
+    assert state.smart_care_reclaimable() == 70_000_000
+
+    // Two app installs sharing the same ~/Library leftover folder must not double-count leftovers.
+    let shared_lf = "/Users/alice/Library/Application Support/DupApp"
+    let apps = AppsReport {
+        apps: [
+            InstalledApp {
+                name: "DupApp",
+                bundle_id: "com.example.dup",
+                version: "1.0",
+                path: "/Applications/DupApp.app",
+                bundle_bytes: 100_000_000,
+                leftovers_bytes: 25_000_000,
+                x86_slice_bytes: 0,
+                arch: .AppleSilicon,
+                is_running: false,
+                leftovers: [AppLeftover { label: "App Support", path: shared_lf.clone(), size_bytes: 25_000_000, selected: true }],
+            },
+            InstalledApp {
+                name: "DupApp 2",
+                bundle_id: "com.example.dup",
+                version: "2.0",
+                path: "/Applications/DupApp 2.app",
+                bundle_bytes: 120_000_000,
+                leftovers_bytes: 25_000_000,
+                x86_slice_bytes: 0,
+                arch: .AppleSilicon,
+                is_running: false,
+                leftovers: [AppLeftover { label: "App Support", path: shared_lf.clone(), size_bytes: 25_000_000, selected: true }],
+            },
+        ],
+    }
+    apps.recompute_totals()
+    assert apps.total_apps_bytes == 220_000_000
+    assert apps.total_leftovers_bytes == 25_000_000
+}
+
+test "scan_system_junk excludes dedicated caches from User App Caches and leaves Trash unselected" {
+    provide { std.sys.Host, MacSys } {
+        let tmp = std.r#test.TempDir.with_prefix("blood_clean_junk")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let fake_home = tmp.path()
+
+        let hb_dir = "$fake_home/Library/Caches/Homebrew"
+        let chrome_dir = "$fake_home/Library/Caches/Google/Chrome"
+        let google_other = "$fake_home/Library/Caches/Google/Updater"
+        let trash_dir = "$fake_home/.Trash"
+        std.sys.Fs.make_dir_all(hb_dir)?
+        std.sys.Fs.make_dir_all(chrome_dir)?
+        std.sys.Fs.make_dir_all(google_other)?
+        std.sys.Fs.make_dir_all(trash_dir)?
+
+        let big_buf = std.bytes.Bytes.with_capacity(80_000)
+        for i in 0..80_000 {
+            big_buf.push_byte((i % 251).to_u8())
         }
+        let payload = std.bytes.Bytes.into_vec(move big_buf)
+        std.sys.Fs.write("$hb_dir/pkg.tar", payload)?
+        std.sys.Fs.write("$chrome_dir/cache.bin", payload)?
+        std.sys.Fs.write("$google_other/meta.bin", payload)?
+        std.sys.Fs.write("$trash_dir/deleted.txt", payload)?
+
+        let active_gen = std.sync.Shared.new_atomic(0u64)
+        defer std.sync.Shared.release_atomic(move active_gen)
+
+        let report = scan_system_junk(fake_home, active_gen, 0u64)
+        // Category 0 = User App Caches: must contain Google/Updater, never Homebrew or Google/Chrome
+        let user_caches = report.categories[0]
+        assert user_caches.items.len() == 1
+        assert user_caches.items[0].name == "Google/Updater"
+
+        // Category 3 = Developer Package Caches: must contain Homebrew Downloads
+        let dev_caches = report.categories[3]
+        assert dev_caches.items.len() == 1
+        assert dev_caches.items[0].name == "Homebrew Downloads"
+
+        // Category 4 = Browser Caches: must contain Google Chrome Cache
+        let browser_caches = report.categories[4]
+        assert browser_caches.items.len() == 1
+        assert browser_caches.items[0].name == "Google Chrome Cache"
+
+        // Category 6 = Trash Bins: must default to unselected (.Review) so permanent deletion is opt-in
+        let trash_cat = report.categories[6]
+        assert trash_cat.items.len() == 1
+        assert !trash_cat.items[0].selected
+        assert !report.has_selected_trash_entries()
     }
 }
 
@@ -140,10 +247,10 @@ test "blake3 2-stage duplicate finder groups identical files and keeps oldest or
             ScannedFile { path: p3.clone(), name: "different_same_size.bin", allocated_bytes: 8192, logical_bytes: 8192, mtime_secs: 1500 },
         ]
 
-        let cancel = std.sync.Shared.new_atomic(false)
-        defer std.sync.Shared.release_atomic(move cancel)
+        let active_gen = std.sync.Shared.new_atomic(0u64)
+        defer std.sync.Shared.release_atomic(move active_gen)
 
-        let groups = find_duplicates_blake3(files, cancel)
+        let groups = find_duplicates_blake3(files, active_gen, 0u64)
         assert groups.len() == 1
         assert groups[0].copies.len() == 2
         assert groups[0].wasted_bytes == 8192
@@ -184,7 +291,6 @@ test "headless UI renders all 6 screens and confirm dialog without trapping" {
             SpaceEntry { name: "Library", path: "/Users/alice/Library", size_bytes: 8_000_000_000, file_count: 500, is_dir: true, share_pct: 80.0 },
             SpaceEntry { name: "Downloads", path: "/Users/alice/Downloads", size_bytes: 2_000_000_000, file_count: 25, is_dir: true, share_pct: 20.0 },
         ]
-        let bubbles = layout_space_bubbles(space_entries, 360.0f32, 320.0f32)
         let dup_copies: Vec<DuplicateCopy> = [
             DuplicateCopy { name: "movie.mp4", path: "/Users/alice/Movies/movie.mp4", mtime_secs: 1000, is_original: true, selected: false },
             DuplicateCopy { name: "movie copy.mp4", path: "/Users/alice/Downloads/movie copy.mp4", mtime_secs: 2000, is_original: false, selected: true },
@@ -202,7 +308,7 @@ test "headless UI renders all 6 screens and confirm dialog without trapping" {
             has_junk_scan: true,
             junk: JunkScanReport { categories: move junk_cats, total_bytes: 120_000_000, selected_bytes: 120_000_000, item_count: 1, elapsed_ms: 12 },
             has_space_scan: true,
-            space: SpaceLensSnapshot { root_path: "/Users/alice", total_bytes: 10_000_000_000, entries: move space_entries, bubbles: move bubbles, elapsed_ms: 18 },
+            space: SpaceLensSnapshot { root_path: "/Users/alice", total_bytes: 10_000_000_000, entries: move space_entries, elapsed_ms: 18 },
             has_clutter_scan: true,
             clutter: ClutterReport {
                 large_files: [ClutterFile { name: "archive.zip", path: "/Users/alice/Downloads/archive.zip", size_bytes: 600_000_000, mtime_secs: 1000, age_label: "2 months ago", kind_tag: "Archive", selected: false }],

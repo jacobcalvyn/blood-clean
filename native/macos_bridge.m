@@ -11,7 +11,9 @@
 #include <libproc.h>
 #include <mach/mach.h>
 #include <mach/mach_host.h>
+#include <mach/mach_time.h>
 #include <mach/processor_info.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -23,6 +25,10 @@
 #include <sys/sysctl.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifndef SF_DATALESS
+#define SF_DATALESS 0x40000000
+#endif
 
 typedef struct {
     uint64_t total_bytes;
@@ -57,8 +63,16 @@ static size_t bc_copy_cstr(const char *src, uint8_t *dst, size_t cap) {
     return len;
 }
 
+static int bc_has_nul(const uint8_t *ptr, size_t len) {
+    if (!ptr) return 1;
+    for (size_t i = 0; i < len; ++i) {
+        if (ptr[i] == 0) return 1;
+    }
+    return 0;
+}
+
 static NSString *bc_nsstring(const uint8_t *ptr, size_t len) {
-    if (!ptr || len == 0) return @"";
+    if (!ptr || len == 0 || bc_has_nul(ptr, len)) return @"";
     NSString *s = [[NSString alloc] initWithBytes:ptr length:len encoding:NSUTF8StringEncoding];
     return s;
 }
@@ -176,15 +190,139 @@ int32_t bc_move_to_trash(
     }
 }
 
+int32_t bc_resolve_parent_path(
+    const uint8_t *path_ptr,
+    size_t path_len,
+    uint8_t *out_buf,
+    size_t out_cap
+) {
+    char cpath[2048];
+    if (bc_to_cpath(path_ptr, path_len, cpath, sizeof(cpath)) != 0) return -1;
+    if (!out_buf || out_cap == 0) return -1;
+
+    // Trim trailing slashes (keeping root "/")
+    size_t len = strlen(cpath);
+    while (len > 1 && cpath[len - 1] == '/') {
+        cpath[--len] = '\0';
+    }
+    if (len == 1 && cpath[0] == '/') {
+        return (int32_t)bc_copy_cstr("/", out_buf, out_cap);
+    }
+
+    char *slash = strrchr(cpath, '/');
+    if (!slash) return -1;
+
+    char parent[2048];
+    const char *leaf = slash + 1;
+    if (slash == cpath) {
+        parent[0] = '/';
+        parent[1] = '\0';
+    } else {
+        size_t plen = (size_t)(slash - cpath);
+        if (plen >= sizeof(parent)) return -1;
+        memcpy(parent, cpath, plen);
+        parent[plen] = '\0';
+    }
+
+    char resolved_parent[PATH_MAX];
+    if (!realpath(parent, resolved_parent)) return -1;
+
+    char combined[PATH_MAX + 512];
+    if (strcmp(resolved_parent, "/") == 0) {
+        snprintf(combined, sizeof(combined), "/%s", leaf);
+    } else {
+        snprintf(combined, sizeof(combined), "%s/%s", resolved_parent, leaf);
+    }
+    return (int32_t)bc_copy_cstr(combined, out_buf, out_cap);
+}
+
+int32_t bc_remove_trash_entry(
+    const uint8_t *path_ptr,
+    size_t path_len,
+    uint8_t *err_buf,
+    size_t err_cap,
+    uint64_t *out_err_len
+) {
+    if (out_err_len) *out_err_len = 0;
+    char cpath[2048];
+    if (bc_to_cpath(path_ptr, path_len, cpath, sizeof(cpath)) != 0) {
+        size_t n = bc_copy_cstr("Invalid path", err_buf, err_cap);
+        if (out_err_len) *out_err_len = n;
+        return -1;
+    }
+
+    @autoreleasepool {
+        NSString *trashDir = [NSHomeDirectory() stringByAppendingPathComponent:@".Trash"];
+        const char *trash_c = [trashDir UTF8String];
+        char real_trash[PATH_MAX];
+        if (!trash_c || !realpath(trash_c, real_trash)) {
+            size_t n = bc_copy_cstr("Could not locate ~/.Trash", err_buf, err_cap);
+            if (out_err_len) *out_err_len = n;
+            return -1;
+        }
+
+        // Resolve parent directory of target and verify it lives strictly inside ~/.Trash
+        size_t len = strlen(cpath);
+        while (len > 1 && cpath[len - 1] == '/') cpath[--len] = '\0';
+        char *slash = strrchr(cpath, '/');
+        if (!slash || slash == cpath) {
+            size_t n = bc_copy_cstr("Item is not inside ~/.Trash", err_buf, err_cap);
+            if (out_err_len) *out_err_len = n;
+            return -1;
+        }
+        const char *leaf = slash + 1;
+        if (leaf[0] == '\0' || strcmp(leaf, ".") == 0 || strcmp(leaf, "..") == 0 || strcmp(leaf, ".DS_Store") == 0) {
+            size_t n = bc_copy_cstr("Protected Trash entry cannot be removed", err_buf, err_cap);
+            if (out_err_len) *out_err_len = n;
+            return -1;
+        }
+
+        char parent[2048];
+        size_t plen = (size_t)(slash - cpath);
+        if (plen >= sizeof(parent)) return -1;
+        memcpy(parent, cpath, plen);
+        parent[plen] = '\0';
+
+        char real_parent[PATH_MAX];
+        if (!realpath(parent, real_parent)) {
+            size_t n = bc_copy_cstr("Item parent directory no longer exists", err_buf, err_cap);
+            if (out_err_len) *out_err_len = n;
+            return -1;
+        }
+
+        size_t tlen = strlen(real_trash);
+        int inside_trash = (strcmp(real_parent, real_trash) == 0)
+            || (strncmp(real_parent, real_trash, tlen) == 0 && real_parent[tlen] == '/');
+        if (!inside_trash) {
+            size_t n = bc_copy_cstr("Target is outside ~/.Trash", err_buf, err_cap);
+            if (out_err_len) *out_err_len = n;
+            return -1;
+        }
+
+        char safe_target[PATH_MAX + 512];
+        snprintf(safe_target, sizeof(safe_target), "%s/%s", real_parent, leaf);
+        NSString *nsTarget = [NSString stringWithUTF8String:safe_target];
+        NSFileManager *fm = [[NSFileManager alloc] init];
+        NSError *rmErr = nil;
+        if (![fm removeItemAtPath:nsTarget error:&rmErr]) {
+            const char *msg = rmErr ? [[rmErr localizedDescription] UTF8String] : "Could not delete item from Trash";
+            size_t n = bc_copy_cstr(msg, err_buf, err_cap);
+            if (out_err_len) *out_err_len = n;
+            return -1;
+        }
+        return 0;
+    }
+}
+
 int32_t bc_empty_user_trash(uint8_t *err_buf, size_t err_cap, uint64_t *out_err_len) {
     if (out_err_len) *out_err_len = 0;
     @autoreleasepool {
         NSString *trashPath = [NSHomeDirectory() stringByAppendingPathComponent:@".Trash"];
-        NSFileManager *fm = [NSFileManager defaultManager];
+        NSFileManager *fm = [[NSFileManager alloc] init];
         NSError *listErr = nil;
         NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:trashPath error:&listErr];
         if (!items) {
-            const char *msg = listErr ? [[listErr localizedDescription] UTF8String] : "Cannot read ~/.Trash";
+            const char *msg = listErr ? [[listErr localizedDescription] UTF8String] : "Could not read ~/.Trash";
             size_t n = bc_copy_cstr(msg, err_buf, err_cap);
             if (out_err_len) *out_err_len = n;
             return -1;
@@ -202,8 +340,28 @@ int32_t bc_empty_user_trash(uint8_t *err_buf, size_t err_cap, uint64_t *out_err_
             }
         }
         if (failed > 0) {
-            char msg[160];
-            snprintf(msg, sizeof(msg), "Removed %d item(s); %d item(s) skipped (in use or protected)", removed, failed);
+            char msg[192];
+            if (removed == 0) {
+                snprintf(
+                    msg,
+                    sizeof(msg),
+                    "Could not empty %d locked or in-use %s. Close apps using those files and try again.",
+                    failed,
+                    failed == 1 ? "item" : "items"
+                );
+                size_t n = bc_copy_cstr(msg, err_buf, err_cap);
+                if (out_err_len) *out_err_len = n;
+                return -2;
+            }
+            snprintf(
+                msg,
+                sizeof(msg),
+                "Emptied %d %s; skipped %d locked or in-use %s.",
+                removed,
+                removed == 1 ? "item" : "items",
+                failed,
+                failed == 1 ? "item" : "items"
+            );
             size_t n = bc_copy_cstr(msg, err_buf, err_cap);
             if (out_err_len) *out_err_len = n;
         }
@@ -381,6 +539,7 @@ int32_t bc_get_system_metrics(BcSystemMetrics *out) {
             g_prev_nice = n;
             pthread_mutex_unlock(&g_cpu_mu);
         }
+        mach_port_deallocate(mach_task_self(), host);
 
         NSProcessInfo *pi = [NSProcessInfo processInfo];
         out->cpu_cores = (uint32_t)[pi processorCount];
@@ -395,6 +554,11 @@ int32_t bc_get_system_metrics(BcSystemMetrics *out) {
                 for (CFIndex i = 0; i < n; ++i) {
                     CFDictionaryRef desc = IOPSGetPowerSourceDescription(blob, CFArrayGetValueAtIndex(list, i));
                     if (!desc) continue;
+                    // Only report the Mac's internal battery (ignore Bluetooth accessories / external UPS).
+                    CFStringRef ptype = CFDictionaryGetValue(desc, CFSTR(kIOPSTypeKey));
+                    if (!ptype || CFStringCompare(ptype, CFSTR(kIOPSInternalBatteryType), 0) != kCFCompareEqualTo) {
+                        continue;
+                    }
                     CFNumberRef cur = CFDictionaryGetValue(desc, CFSTR(kIOPSCurrentCapacityKey));
                     CFNumberRef max = CFDictionaryGetValue(desc, CFSTR(kIOPSMaxCapacityKey));
                     if (cur && max) {
@@ -438,9 +602,12 @@ int32_t bc_lstat_info(
     if (lstat(cpath, &st) != 0) return -1;
 
     uint64_t logical = st.st_size > 0 ? (uint64_t)st.st_size : 0;
+    uint64_t alloc = (uint64_t)st.st_blocks * 512ULL;
+    int is_dataless = S_ISREG(st.st_mode)
+        && (((st.st_flags & SF_DATALESS) != 0) || (alloc == 0 && logical > 0));
+
     if (out_allocated) {
-        uint64_t alloc = (uint64_t)st.st_blocks * 512ULL;
-        *out_allocated = (alloc > 0) ? alloc : logical;
+        *out_allocated = is_dataless ? 0ULL : alloc;
     }
     if (out_logical) {
         *out_logical = logical;
@@ -453,6 +620,8 @@ int32_t bc_lstat_info(
             *out_kind = 3;
         } else if (S_ISDIR(st.st_mode)) {
             *out_kind = 2;
+        } else if (is_dataless) {
+            *out_kind = 4;
         } else if (S_ISREG(st.st_mode)) {
             *out_kind = 1;
         } else {
@@ -557,6 +726,13 @@ int32_t bc_list_processes(uint8_t *out_buf, size_t out_cap, uint32_t max_items) 
         return -1;
     }
 
+    mach_timebase_info_data_t tb = {1, 1};
+    mach_timebase_info(&tb);
+    if (tb.denom == 0) {
+        tb.numer = 1;
+        tb.denom = 1;
+    }
+
     int valid = 0;
     for (int i = 0; i < count; ++i) {
         pid_t pid = pids[i];
@@ -570,7 +746,9 @@ int32_t bc_list_processes(uint8_t *out_buf, size_t out_cap, uint32_t max_items) 
         BcProcRow *row = &rows[valid];
         row->pid = (int32_t)pid;
         row->rss = (uint64_t)ti.pti_resident_size;
-        row->cpu_ms = (uint64_t)((ti.pti_total_user + ti.pti_total_system) / 1000000ULL);
+        uint64_t ticks = (uint64_t)ti.pti_total_user + (uint64_t)ti.pti_total_system;
+        uint64_t ns = (ticks / tb.denom) * tb.numer + ((ticks % tb.denom) * tb.numer) / tb.denom;
+        row->cpu_ms = ns / 1000000ULL;
         row->threads = ti.pti_threadnum;
         row->name[0] = '\0';
         row->path[0] = '\0';
@@ -605,7 +783,8 @@ int32_t bc_list_processes(uint8_t *out_buf, size_t out_cap, uint32_t max_items) 
             (unsigned long long)rows[i].cpu_ms,
             rows[i].threads
         );
-        if (pos + strlen(numbuf) + 16 >= out_cap) break;
+        size_t needed = strlen(numbuf) + strlen(rows[i].name) + 1 + strlen(rows[i].path) + 1;
+        if (pos + needed > out_cap) break;
         bc_append_raw(out_buf, out_cap, &pos, numbuf);
         bc_append_sanitized(out_buf, out_cap, &pos, rows[i].name);
         bc_append_byte(out_buf, out_cap, &pos, '\t');

@@ -38,16 +38,35 @@ pub struct ClutterReport {
 }
 
 pub fn ClutterReport.selected_bytes(r: ClutterReport) -> u64 {
+    let seen: Set<str> = Set.new()
     let sum: u64 = 0
     for f in r.large_files {
-        if f.selected { sum += f.size_bytes }
+        if f.selected {
+            let k = ascii_lower(normalize_lexical_path(f.path))
+            if !seen.contains(k) {
+                let _ = seen.insert(move k)
+                sum += f.size_bytes
+            }
+        }
     }
     for f in r.installers {
-        if f.selected { sum += f.size_bytes }
+        if f.selected {
+            let k = ascii_lower(normalize_lexical_path(f.path))
+            if !seen.contains(k) {
+                let _ = seen.insert(move k)
+                sum += f.size_bytes
+            }
+        }
     }
     for g in r.duplicate_groups {
         for c in g.copies {
-            if c.selected { sum += g.file_size }
+            if c.selected {
+                let k = ascii_lower(normalize_lexical_path(c.path))
+                if !seen.contains(k) {
+                    let _ = seen.insert(move k)
+                    sum += g.file_size
+                }
+            }
         }
     }
     sum
@@ -56,7 +75,8 @@ pub fn ClutterReport.selected_bytes(r: ClutterReport) -> u64 {
 /// Scans user folders for large/old files, forgotten installers, and exact BLAKE3 duplicates.
 pub fn scan_my_clutter(
     home: str,
-    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    active_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    gen: u64,
 ) -> ClutterReport needs { std.sys.Fs, MacSys } {
     let t0 = std.perf.now_ns()
     let now_secs = now_epoch_secs()
@@ -71,38 +91,40 @@ pub fn scan_my_clutter(
 
     let all_files: Vec<ScannedFile> = []
     for root in roots {
-        if is_cancelled(cancel) { break }
+        if is_cancelled(active_gen, gen) { break }
         if lstat_path(root) is .None { continue }
         // Collect files >= 1 MB for duplicate + installer + large file analysis.
-        collect_regular_files(root, 1_000_000, 35_000, 8u32, true, cancel, mut all_files)
+        collect_regular_files(root, 1_000_000, 35_000, 8u32, true, active_gen, gen, mut all_files)
     }
 
     let scanned_count = all_files.len()
 
-    // 1. Large & Old files (>= 50 MB) and Forgotten Installers (.dmg, .pkg, .iso, archives in Downloads)
+    // 1. Large & Old files (>= 50 MB) and Forgotten Installers (.dmg, .pkg, .iso, .xip in Downloads)
     let large_files: Vec<ClutterFile> = []
     let installers: Vec<ClutterFile> = []
-    let total_large: u64 = 0
-    let total_installers: u64 = 0
+    let seen_inst: Set<str> = Set.new()
+    let downloads_dir = "$home/Downloads"
     let downloads_prefix = "$home/Downloads/"
 
     for f in all_files {
         let age_lbl = format_age_days(f.mtime_secs, now_secs)
         let ext_tag = classify_clutter_ext(f.name)
         if f.path.starts_with(downloads_prefix) && is_installer_name(f.name) {
-            total_installers += f.allocated_bytes
-            installers.push(ClutterFile {
-                name: f.name.clone(),
-                path: f.path.clone(),
-                size_bytes: f.allocated_bytes,
-                mtime_secs: f.mtime_secs,
-                age_label: age_lbl.clone(),
-                kind_tag: ext_tag.clone(),
-                selected: true,
-            })
+            let k = ascii_lower(normalize_lexical_path(f.path))
+            if !seen_inst.contains(k) {
+                let _ = seen_inst.insert(move k)
+                installers.push(ClutterFile {
+                    name: f.name.clone(),
+                    path: f.path.clone(),
+                    size_bytes: f.allocated_bytes,
+                    mtime_secs: f.mtime_secs,
+                    age_label: age_lbl.clone(),
+                    kind_tag: ext_tag.clone(),
+                    selected: true,
+                })
+            }
         }
         if f.allocated_bytes >= 50_000_000 {
-            total_large += f.allocated_bytes
             large_files.push(ClutterFile {
                 name: f.name.clone(),
                 path: f.path.clone(),
@@ -115,14 +137,40 @@ pub fn scan_my_clutter(
         }
     }
 
+    // Also include smaller (< 1 MB) installer packages inside ~/Downloads.
+    if lstat_path(downloads_dir) is .Some(_) {
+        let dl_small: Vec<ScannedFile> = []
+        collect_regular_files(downloads_dir, 1, 10_000, 4u32, true, active_gen, gen, mut dl_small)
+        for f in dl_small {
+            if !is_installer_name(f.name) { continue }
+            let k = ascii_lower(normalize_lexical_path(f.path))
+            if seen_inst.contains(k) { continue }
+            let _ = seen_inst.insert(move k)
+            installers.push(ClutterFile {
+                name: f.name.clone(),
+                path: f.path.clone(),
+                size_bytes: f.allocated_bytes,
+                mtime_secs: f.mtime_secs,
+                age_label: format_age_days(f.mtime_secs, now_secs),
+                kind_tag: classify_clutter_ext(f.name),
+                selected: true,
+            })
+        }
+    }
+
     large_files.sort_by { a, b => b.size_bytes.cmp(a.size_bytes) }
     if large_files.len() > 80 { large_files.truncate(80) }
 
     installers.sort_by { a, b => b.size_bytes.cmp(a.size_bytes) }
     if installers.len() > 60 { installers.truncate(60) }
 
+    let total_large: u64 = 0
+    for f in large_files { total_large += f.size_bytes }
+    let total_installers: u64 = 0
+    for f in installers { total_installers += f.size_bytes }
+
     // 2. Two-stage BLAKE3 duplicate detection (size bucket -> quick head/tail hash -> full BLAKE3)
-    let dup_groups = find_duplicates_blake3(all_files, cancel)
+    let dup_groups = find_duplicates_blake3(all_files, active_gen, gen)
     let wasted: u64 = 0
     for g in dup_groups {
         wasted += g.wasted_bytes
@@ -144,7 +192,8 @@ pub fn scan_my_clutter(
 /// Runs exact 2-stage BLAKE3 duplicate detection on a list of files.
 pub fn find_duplicates_blake3(
     files: Vec<ScannedFile>,
-    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    active_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    gen: u64,
 ) -> Vec<DuplicateGroup> needs { std.sys.Fs } {
     // Stage 1: Group indices by exact logical byte length.
     let by_size: Map<u64, Vec<u64>> = Map.new()
@@ -160,11 +209,11 @@ pub fn find_duplicates_blake3(
     let partial_buckets: Map<str, Vec<u64>> = Map.new()
     let size_keys = by_size.keys_view()
     for k in size_keys {
-        if is_cancelled(cancel) { break }
+        if is_cancelled(active_gen, gen) { break }
         let .Some(idxs) = by_size.get_view(k) else { continue }
         if idxs.len() < 2 { continue }
         for idx in idxs {
-            if is_cancelled(cancel) { break }
+            if is_cancelled(active_gen, gen) { break }
             let .Some(quick_hex) = hash_file_quick(files[idx].path, files[idx].logical_bytes) else { continue }
             let key = "$k:$quick_hex"
             let pb = partial_buckets.remove(key) ?? []
@@ -177,11 +226,11 @@ pub fn find_duplicates_blake3(
     let full_buckets: Map<str, Vec<u64>> = Map.new()
     let pkeys = partial_buckets.keys_view()
     for pk in pkeys {
-        if is_cancelled(cancel) { break }
+        if is_cancelled(active_gen, gen) { break }
         let .Some(idxs) = partial_buckets.get_view(pk) else { continue }
         if idxs.len() < 2 { continue }
         for idx in idxs {
-            if is_cancelled(cancel) { break }
+            if is_cancelled(active_gen, gen) { break }
             let .Some(full_hex) = hash_file_full_blake3(files[idx].path) else { continue }
             let fb = full_buckets.remove(full_hex) ?? []
             fb.push(idx)
@@ -244,13 +293,17 @@ priv fn hash_file_quick(path: str, size: u64) -> Option<str> needs { std.sys.Fs 
 
     let hasher = std.hash.Blake3.new()
     let buf = std.bytes.Bytes.with_capacity(4096)
-    let _ = (try std.sys.Fs.read_at(fd, 0, 4096, mut buf)).ok() ?? 0
+    let head_res = try std.sys.Fs.read_at(fd, 0, 4096, mut buf)
+    let .Ok(hn) = head_res else { return .None }
+    if hn == 0 { return .None }
     hasher.update(buf.view_of())
 
     if size > 4096 {
         buf.clear()
         let tail_off = size - 4096
-        let _ = (try std.sys.Fs.read_at(fd, tail_off, 4096, mut buf)).ok() ?? 0
+        let tail_res = try std.sys.Fs.read_at(fd, tail_off, 4096, mut buf)
+        let .Ok(tn) = tail_res else { return .None }
+        if tn == 0 { return .None }
         hasher.update(buf.view_of())
     }
     let digest = hasher.finish()

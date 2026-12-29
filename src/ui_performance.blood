@@ -37,6 +37,15 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         let cpu_ratio = (cpu_pct / 100.0).to_f32()
         let disk_ratio = safe_ratio(d.used_bytes, d.total_bytes)
 
+        v.reads_viewport = true
+        let raw_tel_w = ((v.vw - 232.0f32) / 4.0f32) - 40.0f32
+        let tel_bar_w: f32 = if raw_tel_w > 180.0f32 {
+            180.0f32
+        } else if raw_tel_w < 96.0f32 {
+            96.0f32
+        } else {
+            raw_tel_w
+        }
         let strip_st = v.style(ui.Style { bg: .Some(p.panel) })
         v.row("telemetry_strip", ui.Box { w: .Fill, gap: 0.0f32, style: strip_st }) { mut v =>
             v.col("t_mem", ui.Box { w: .Fill, gap: SP_2, pad: ui.Insets.all(SP_4) }) { mut v =>
@@ -49,7 +58,7 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 let big = st_mono(mut v, FS_LG, p.ink_primary)
                 v.text("v", "${format_bytes_binary(mem_used)} / ${format_bytes_binary(mem_total)}", big)
                 let col = if mem_ratio > 0.85f32 { p.danger } else if mem_ratio > 0.72f32 { p.warn } else { p.accent }
-                draw_slim_bar(mut v, "mb", p, mem_ratio, 152.0f32, col)
+                draw_slim_bar(mut v, "mb", p, mem_ratio, tel_bar_w, col)
                 let det = st_muted(mut v, p, FS_XS)
                 v.text("d", "Wired ${format_bytes_binary(mem_wired)} · Comp ${format_bytes_binary(mem_compressed)}", det)
             }
@@ -65,7 +74,7 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 let big = st_mono(mut v, FS_LG, p.ink_primary)
                 v.text("v", format_pct(cpu_pct), big)
                 let col = if cpu_ratio > 0.82f32 { p.danger } else { p.teal }
-                draw_slim_bar(mut v, "cb", p, cpu_ratio, 152.0f32, col)
+                draw_slim_bar(mut v, "cb", p, cpu_ratio, tel_bar_w, col)
                 let det = st_muted(mut v, p, FS_XS)
                 v.text("d", "User ${format_pct(cpu_user_pct)} · Sys ${format_pct(cpu_sys_pct)}", det)
             }
@@ -81,7 +90,7 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 let big = st_mono(mut v, FS_LG, p.ink_primary)
                 v.text("v", "${format_bytes(d.used_bytes)}", big)
                 let col = if disk_ratio > 0.90f32 { p.danger } else if disk_ratio > 0.78f32 { p.warn } else { p.ok }
-                draw_slim_bar(mut v, "db", p, disk_ratio, 152.0f32, col)
+                draw_slim_bar(mut v, "db", p, disk_ratio, tel_bar_w, col)
                 let det = st_muted(mut v, p, FS_XS)
                 v.text("d", "Purgeable ${format_bytes(d.purgeable_bytes)}", det)
             }
@@ -177,8 +186,7 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                             },
                         )
                     } else {
-                        let show_la = if s.perf.launch_items.len() < 18 { s.perf.launch_items.len() } else { 18 }
-                        for li in 0..show_la {
+                        for li in 0..s.perf.launch_items.len() {
                             let item = s.perf.launch_items[li]
                             let r_st = st_table_row(mut v, p, false)
                             v.row("la_$li", ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_6, SP_2), style: r_st }) { mut v =>

@@ -86,14 +86,23 @@ pub fn draw_smart_care(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                             }
                         }
 
-                        // Native macOS Segmented Storage Bar
+                        // Native macOS Segmented Storage Bar (viewport-responsive, no purgeable double-count)
+                        v.reads_viewport = true
+                        let raw_bar_w = v.vw - 232.0f32 - 48.0f32 - 296.0f32 - 16.0f32 - 32.0f32
+                        let bar_w: f32 = if raw_bar_w > 560.0f32 {
+                            560.0f32
+                        } else if raw_bar_w < 240.0f32 {
+                            240.0f32
+                        } else {
+                            raw_bar_w
+                        }
                         v.col("seg_wrap", ui.Box { w: .Fill, gap: SP_2 }) { mut v =>
-                            let bar_w: f32 = 528.0f32
                             let junk_b = if s.has_junk_scan { s.junk.total_bytes } else { 0 }
-                            let clut_b = if s.has_clutter_scan { s.clutter.total_duplicate_wasted + s.clutter.total_installer_bytes } else { 0 }
+                            let clut_b = if s.has_clutter_scan { s.clutter.selected_bytes() } else { 0 }
                             let apps_b = if s.has_apps_scan { s.apps.total_apps_bytes } else { 0 }
-                            let other_used = if disk_used > junk_b + clut_b + apps_b {
-                                disk_used - junk_b - clut_b - apps_b
+                            let non_purge_used = if disk_used > disk_purge { disk_used - disk_purge } else { 0 }
+                            let other_used = if non_purge_used > junk_b + clut_b + apps_b {
+                                non_purge_used - junk_b - clut_b - apps_b
                             } else {
                                 0
                             }
@@ -120,7 +129,7 @@ pub fn draw_smart_care(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         }
 
                         if s.is_scanning {
-                            draw_slim_bar(mut v, "sc_prog", p, s.scan_progress, 528.0f32, p.accent)
+                            draw_slim_bar(mut v, "sc_prog", p, s.scan_progress, bar_w, p.accent)
                         } else {
                             v.row("sc_quick_row", ui.Box { w: .Hug, gap: SP_2, align: .Center }) { mut v =>
                                 draw_button(mut v, "q_junk", p, "Scan Junk", .Secondary, .Neutral, Msg.StartJunkScan)
@@ -260,11 +269,11 @@ pub fn draw_smart_care(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                                 "Exact duplicate files, large files >= 50 MB, and forgotten Downloads installers"
                             },
                             metric: if s.has_clutter_scan {
-                                format_bytes(s.clutter.total_duplicate_wasted + s.clutter.total_installer_bytes)
+                                format_bytes(s.clutter.selected_bytes())
                             } else {
                                 "Ready"
                             },
-                            highlight: s.has_clutter_scan && (s.clutter.total_duplicate_wasted + s.clutter.total_installer_bytes) > 0,
+                            highlight: s.has_clutter_scan && s.clutter.selected_bytes() > 0,
                         },
                     )
                     draw_h_rule_subtle(mut v, "mr_r2", p)
