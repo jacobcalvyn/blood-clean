@@ -54,10 +54,10 @@ pub fn execute_worker_job(
     move pkt: WorkerPacket,
     home: str,
     move mailbox: std.sync.Shared<std.sync.Mutex<WorkerMailbox>>,
-    move active_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    move active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
 ) needs { std.sys.Fs, MacSys } {
     defer std.sync.Shared.release_mutex(move mailbox)
-    defer std.sync.Shared.release_atomic(move active_gen)
+    defer std.sync.Shared.release(move active_gen)
     let gen = pkt.gen
 
     if is_cancelled(active_gen, gen) {

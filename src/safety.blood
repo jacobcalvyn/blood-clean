@@ -32,10 +32,11 @@ pub fn SafetyCheck.is_allowed(c: SafetyCheck) -> bool {
 /// Normalizes repeated slashes and trailing slashes (preserving root `/`).
 pub fn normalize_lexical_path(path: str) -> str {
     if path.is_empty() { return "" }
-    let out = std.bytes.Bytes.with_capacity(path.len())
+    let bytes: [u8] = path
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
     let prev_slash = false
-    for i in 0..path.len() {
-        let b = path.byte(i)
+    for i in 0..bytes.len() {
+        let b = bytes[i]
         if b == '/' {
             if !prev_slash {
                 out.push_byte(b)
@@ -51,8 +52,9 @@ pub fn normalize_lexical_path(path: str) -> str {
 }
 
 priv fn has_nul_byte(s: str) -> bool {
-    for i in 0..s.len() {
-        if s.byte(i) == 0u8 { return true }
+    let bytes: [u8] = s
+    for i in 0..bytes.len() {
+        if bytes[i] == 0u8 { return true }
     }
     false
 }
@@ -298,8 +300,9 @@ pub fn safe_remove_trash_entry(
 }
 
 priv fn trim_trailing_slashes(s: str) -> str {
-    let end = s.len()
-    while end > 1 && s.byte(end - 1) == '/' {
+    let bytes: [u8] = s
+    let end = bytes.len()
+    while end > 1 && bytes[end - 1] == '/' {
         end -= 1
     }
     let slice: view str = s[0..end]

@@ -67,25 +67,25 @@ pub struct TrashOutcome {
 
 /// Thread-safe POSIX, Mach, IOKit, and Foundation queries safe to invoke on background worker threads.
 pub shareable extern service MacSys {
-    @target(os = "macos")
+    @target(os: "macos")
     fn now_epoch_secs() -> u64 = "bc_now_epoch_secs"
 
-    @target(os = "macos")
+    @target(os: "macos")
     fn get_home_dir(mut out: [u8]) -> i32 = "bc_get_home_dir"
 
-    @target(os = "macos")
+    @target(os: "macos")
     fn get_macos_info(mut out: [u8]) -> i32 = "bc_get_macos_info"
 
-    @target(os = "macos")
+    @target(os: "macos")
     fn check_full_disk_access() -> i32 = "bc_check_full_disk_access"
 
-    @target(os = "macos")
+    @target(os: "macos")
     fn get_disk_stats(mount_path: [u8], mut out: DiskStats) -> i32 = "bc_get_disk_stats"
 
-    @target(os = "macos")
+    @target(os: "macos")
     fn get_system_metrics(mut out: SystemMetrics) -> i32 = "bc_get_system_metrics"
 
-    @target(os = "macos")
+    @target(os: "macos")
     fn lstat_info(
         path: [u8],
         mut out_allocated: u64,
@@ -94,35 +94,38 @@ pub shareable extern service MacSys {
         mut out_kind: u8,
     ) -> i32 = "bc_lstat_info"
 
-    @target(os = "macos")
+    @target(os: "macos")
     fn read_app_plist(app_path: [u8], mut out: [u8]) -> i32 = "bc_read_app_plist"
 
-    @target(os = "macos")
+    @target(os: "macos")
     fn is_app_running(bundle_id: [u8]) -> i32 = "bc_is_app_running"
 
-    @target(os = "macos")
+    @target(os: "macos")
     fn list_processes(mut out: [u8], max_items: u32) -> i32 = "bc_list_processes"
 
-    @target(os = "macos")
+    @target(os: "macos")
     fn resolve_parent_path(path: [u8], mut out: [u8]) -> i32 = "bc_resolve_parent_path"
 
-    @target(os = "macos")
+    @target(os: "macos")
     fn empty_user_trash(mut err_buf: [u8], mut err_len: u64) -> i32 = "bc_empty_user_trash"
 }
 
 /// Main-thread AppKit / NSWorkspace / NSFileManager mutations (never reachable from background forks).
 pub extern service MacUiSys {
-    @target(os = "macos")
+    @target(os: "macos")
     fn move_to_trash(path: [u8], mut err_buf: [u8], mut err_len: u64) -> i32 = "bc_move_to_trash"
 
-    @target(os = "macos")
+    @target(os: "macos")
     fn remove_trash_entry(path: [u8], mut err_buf: [u8], mut err_len: u64) -> i32 = "bc_remove_trash_entry"
 
-    @target(os = "macos")
-    fn reveal_in_finder(path: [u8]) -> i32 = "bc_reveal_in_finder"
-
-    @target(os = "macos")
+    @target(os: "macos")
     fn open_full_disk_access_settings() -> i32 = "bc_open_full_disk_access_settings"
+}
+
+priv fn clamp_c_len(n: i32, cap: u64) -> u64 {
+    if n <= 0 { return 0 }
+    let u = n.to_u64()
+    if u > cap { cap } else { u }
 }
 
 pub fn now_epoch_secs() -> u64 needs { MacSys } {
@@ -132,16 +135,16 @@ pub fn now_epoch_secs() -> u64 needs { MacSys } {
 pub fn get_home_dir() -> str needs { MacSys } {
     let buf: Vec<u8> = Vec.filled(1024, 0u8)
     let n = MacSys.get_home_dir(mut buf)
-    if n <= 0 { return "" }
-    let len = n.to_u64()
+    let len = clamp_c_len(n, buf.len())
+    if len == 0 { return "" }
     std.text.from_utf8_lossy(buf.view_of()[0..len])
 }
 
 pub fn get_macos_info() -> str needs { MacSys } {
     let buf: Vec<u8> = Vec.filled(256, 0u8)
     let n = MacSys.get_macos_info(mut buf)
-    if n <= 0 { return "Apple Silicon · macOS" }
-    let len = n.to_u64()
+    let len = clamp_c_len(n, buf.len())
+    if len == 0 { return "Apple Silicon · macOS" }
     std.text.from_utf8_lossy(buf.view_of()[0..len])
 }
 
@@ -151,10 +154,6 @@ pub fn has_full_disk_access() -> bool needs { MacSys } {
 
 pub fn open_full_disk_access_settings() -> bool needs { MacUiSys } {
     MacUiSys.open_full_disk_access_settings() == 0
-}
-
-pub fn reveal_in_finder(path: str) -> bool needs { MacUiSys } {
-    MacUiSys.reveal_in_finder(path) == 0
 }
 
 pub fn get_disk_stats(mount_path: str) -> DiskStats needs { MacSys } {
@@ -182,8 +181,8 @@ pub fn lstat_path(path: str) -> Option<LstatInfo> needs { MacSys } {
 pub fn resolve_parent_path(path: str) -> Option<str> needs { MacSys } {
     let buf: Vec<u8> = Vec.filled(2048, 0u8)
     let n = MacSys.resolve_parent_path(path, mut buf)
-    if n <= 0 { return .None }
-    let len = n.to_u64()
+    let len = clamp_c_len(n, buf.len())
+    if len == 0 { return .None }
     .Some(std.text.from_utf8_lossy(buf.view_of()[0..len]))
 }
 
@@ -230,8 +229,8 @@ pub fn is_app_running(bundle_id: str) -> bool needs { MacSys } {
 pub fn read_app_plist(app_path: str) -> Option<AppPlistMeta> needs { MacSys } {
     let buf: Vec<u8> = Vec.filled(2048, 0u8)
     let n = MacSys.read_app_plist(app_path, mut buf)
-    if n <= 0 { return .None }
-    let len = n.to_u64()
+    let len = clamp_c_len(n, buf.len())
+    if len == 0 { return .None }
     let raw = std.text.from_utf8_lossy(buf.view_of()[0..len])
     let parts = raw.split("\t")
     if parts.len() < 5 { return .None }
@@ -248,8 +247,8 @@ pub fn list_top_processes(max_items: u32) -> Vec<ProcessRow> needs { MacSys } {
     let buf: Vec<u8> = Vec.filled(32768, 0u8)
     let n = MacSys.list_processes(mut buf, max_items)
     let out: Vec<ProcessRow> = []
-    if n <= 0 { return out }
-    let len = n.to_u64()
+    let len = clamp_c_len(n, buf.len())
+    if len == 0 { return out }
     let raw = std.text.from_utf8_lossy(buf.view_of()[0..len])
     let lines = raw.lines()
     for line in lines {

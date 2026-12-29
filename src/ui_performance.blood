@@ -37,8 +37,7 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         let cpu_ratio = (cpu_pct / 100.0).to_f32()
         let disk_ratio = safe_ratio(d.used_bytes, d.total_bytes)
 
-        v.reads_viewport = true
-        let raw_tel_w = ((v.vw - 232.0f32) / 4.0f32) - 40.0f32
+        let raw_tel_w = ((v.vp().w - 232.0f32) / 4.0f32) - 40.0f32
         let tel_bar_w: f32 = if raw_tel_w > 180.0f32 {
             180.0f32
         } else if raw_tel_w < 96.0f32 {
@@ -120,7 +119,8 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
         if s.last_maintenance is .Some(res) {
             let tint = if res.ok { p.ok } else { p.danger }
-            let bar_st = v.style(ui.Style { bg: .Some(tint.with_alpha(0.11f32)), pad: ui.Insets.xy(SP_6, SP_2) })
+            let bar_bg = ui.Color.mix_srgb(p.panel, tint, if p.dark { 0.14f32 } else { 0.09f32 })
+            let bar_st = v.style(ui.Style { bg: .Some(bar_bg), pad: ui.Insets.xy(SP_6, SP_2) })
             v.row("maint_strip", ui.Box { w: .Fill, gap: SP_3, align: .Center, style: bar_st }) { mut v =>
                 draw_inline_tag(mut v, "mt", p, if res.ok { "Done" } else { "Error" }, tint)
                 let h = st_heading(mut v, p, FS_SM)
@@ -132,7 +132,7 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         }
 
         v.row("perf_split", ui.Box { w: .Fill, h: .Fill, gap: 0.0f32 }) { mut v =>
-            let left_bg = v.style(ui.Style { bg: .Some(p.panel) })
+            let left_bg = st_scroll_bg(mut v, p.panel)
             v.scroll("perf_left_scroll", ui.Box { w: .Fill, h: .Fill, style: left_bg }) { mut v =>
                 v.col("perf_left", ui.Box { w: .Fill, gap: 0.0f32 }) { mut v =>
                     v.row("proc_hdr", ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_6, SP_3) }) { mut v =>
@@ -146,20 +146,24 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     draw_h_rule_subtle(mut v, "ph_r", p)
 
                     let show_p = if s.perf.processes.len() < 12 { s.perf.processes.len() } else { 12 }
-                    for pi in 0..show_p {
-                        let pr = s.perf.processes[pi]
-                        let r_st = st_table_row(mut v, p, false)
-                        v.row("pr_$pi", ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_6, SP_2), style: r_st }) { mut v =>
-                            let n = st_heading(mut v, p, FS_SM)
-                            let pid = st_mono_right(mut v, FS_XS, p.ink_muted)
-                            let th = st_mono_right(mut v, FS_XS, p.ink_muted)
-                            let rss = st_mono_right(mut v, FS_SM, p.ink_primary)
-                            v.text_box("n", truncate_tail(pr.name, 52), .Fill, .Hug, n)
-                            v.text_box("pid", "${pr.pid}", .Fixed { pt: 56.0f32 }, .Hug, pid)
-                            v.text_box("th", "${pr.threads}", .Fixed { pt: 60.0f32 }, .Hug, th)
-                            v.text_box("rss", format_bytes_binary(pr.rss_bytes), .Fixed { pt: 76.0f32 }, .Hug, rss)
+                    let pr_row_st = st_table_row(mut v, p, false)
+                    let pr_n_st = st_heading(mut v, p, FS_SM)
+                    let pr_num_st = st_mono_right(mut v, FS_XS, p.ink_muted)
+                    let pr_rss_st = st_mono_right(mut v, FS_SM, p.ink_primary)
+                    let rule_sub_st = v.style(ui.Style { bg: .Some(p.hairline_subtle) })
+                    v.col("proc_rows", ui.Box { w: .Fill, gap: 0.0f32 }) { mut v =>
+                        for pi in 0..show_p {
+                            let pr = s.perf.processes[pi]
+                            v.col_ix(pi, ui.Box { w: .Fill, gap: 0.0f32 }) { mut v =>
+                                v.row("r", ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_6, SP_2), style: pr_row_st }) { mut v =>
+                                    v.text_box("n", truncate_tail(pr.name, 52), .Fill, .Hug, pr_n_st)
+                                    v.text_box("pid", "${pr.pid}", .Fixed { pt: 56.0f32 }, .Hug, pr_num_st)
+                                    v.text_box("th", "${pr.threads}", .Fixed { pt: 60.0f32 }, .Hug, pr_num_st)
+                                    v.text_box("rss", format_bytes_binary(pr.rss_bytes), .Fixed { pt: 76.0f32 }, .Hug, pr_rss_st)
+                                }
+                                v.rect("sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0f32 }, style: rule_sub_st })
+                            }
                         }
-                        draw_h_rule_subtle(mut v, "prr_$pi", p)
                     }
 
                     draw_h_rule(mut v, "la_top_rule", p)
@@ -186,22 +190,25 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                             },
                         )
                     } else {
-                        for li in 0..s.perf.launch_items.len() {
-                            let item = s.perf.launch_items[li]
-                            let r_st = st_table_row(mut v, p, false)
-                            v.row("la_$li", ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_6, SP_2), style: r_st }) { mut v =>
-                                let n = st_mono(mut v, FS_SM, p.ink_secondary)
-                                let sc = st_muted(mut v, p, FS_XS)
-                                v.text_box("n", truncate_middle(item.label, 36), .Fill, .Hug, n)
-                                v.text_box("sc", item.scope.badge(), .Fixed { pt: 92.0f32 }, .Hug, sc)
-                                v.row("acts", ui.Box { w: .Fixed { pt: 120.0f32 }, gap: SP_1, justify: .End, align: .Center }) { mut v =>
-                                    draw_button(mut v, "rev", p, "Reveal", .Ghost, .Neutral, Msg.RevealLaunchItem { idx: li })
-                                    if item.removable {
-                                        draw_button(mut v, "tr", p, "Trash", .Ghost, .Danger, Msg.RequestConfirm { action: .TrashLaunchItem { idx: li } })
+                        let la_n_st = st_mono(mut v, FS_SM, p.ink_secondary)
+                        let la_sc_st = st_muted(mut v, p, FS_XS)
+                        v.col("la_rows", ui.Box { w: .Fill, gap: 0.0f32 }) { mut v =>
+                            for li in 0..s.perf.launch_items.len() {
+                                let item = s.perf.launch_items[li]
+                                v.col_ix(li, ui.Box { w: .Fill, gap: 0.0f32 }) { mut v =>
+                                    v.row("r", ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_6, SP_2), style: pr_row_st }) { mut v =>
+                                        v.text_box("n", truncate_middle(item.label, 36), .Fill, .Hug, la_n_st)
+                                        v.text_box("sc", item.scope.badge(), .Fixed { pt: 92.0f32 }, .Hug, la_sc_st)
+                                        v.row("acts", ui.Box { w: .Fixed { pt: 120.0f32 }, gap: SP_1, justify: .End, align: .Center }) { mut v =>
+                                            draw_button(mut v, "rev", p, "Reveal", .Ghost, .Neutral, Msg.RevealLaunchItem { idx: li })
+                                            if item.removable {
+                                                draw_button(mut v, "tr", p, "Trash", .Ghost, .Danger, Msg.RequestConfirm { action: .TrashLaunchItem { idx: li } })
+                                            }
+                                        }
                                     }
+                                    v.rect("sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0f32 }, style: rule_sub_st })
                                 }
                             }
-                            draw_h_rule_subtle(mut v, "lar_$li", p)
                         }
                     }
                 }
@@ -209,7 +216,8 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
             draw_v_rule(mut v, "p_v_div", p)
 
-            v.scroll("maint_scroll", ui.Box { w: .Fixed { pt: 336.0f32 }, h: .Fill }) { mut v =>
+            let maint_scroll_st = st_scroll(mut v)
+            v.scroll("maint_scroll", ui.Box { w: .Fixed { pt: 336.0f32 }, h: .Fill, style: maint_scroll_st }) { mut v =>
                 v.col("maint_list", ui.Box { w: .Fill, gap: 0.0f32 }) { mut v =>
                     v.row("mh", ui.Box { w: .Fill, pad: ui.Insets.xy(SP_4, SP_3) }) { mut v =>
                         let ch = st_col_header(mut v, p)

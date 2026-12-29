@@ -55,12 +55,27 @@ pub fn draw_cleanup(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
         // Split Pane (clean white right sheet in Light Mode, elevated panel in Dark Mode)
         v.row("cl_split", ui.Box { w: .Fill, h: .Fill, gap: 0.0f32 }) { mut v =>
-            v.scroll("cl_cat_scroll", ui.Box { w: .Fixed { pt: 288.0f32 }, h: .Fill }) { mut v =>
+            let cat_scroll_st = st_scroll(mut v)
+            v.scroll("cl_cat_scroll", ui.Box { w: .Fixed { pt: 288.0f32 }, h: .Fill, style: cat_scroll_st }) { mut v =>
                 v.col("cl_cats", ui.Box { w: .Fill, gap: SP_1, pad: ui.Insets.all(SP_2) }) { mut v =>
                     v.row("cat_h_row", ui.Box { w: .Fill, pad: ui.Insets.xy(SP_2, SP_1) }) { mut v =>
                         let ch = st_col_header(mut v, p)
                         v.text("cat_h", "Categories", ch)
                     }
+
+                    let cat_sel_st = st_table_row(mut v, p, true)
+                    let cat_plain_st = st_table_row(mut v, p, false)
+                    let cat_title_st = st_heading(mut v, p, FS_BASE)
+                    let cat_sz_on = st_mono_right(mut v, FS_SM, p.ink_primary)
+                    let cat_sz_off = st_mono_right(mut v, FS_SM, p.ink_muted)
+                    let cat_sub_sel = v.style(ui.Style {
+                        color: .Some(p.ink_secondary),
+                        font: ui.Font { size_pt: FS_XS, face: ui.FACE_REGULAR, explicit_face: true },
+                    })
+                    let cat_sub_plain = v.style(ui.Style {
+                        color: .Some(p.ink_muted),
+                        font: ui.Font { size_pt: FS_XS, face: ui.FACE_REGULAR, explicit_face: true },
+                    })
 
                     for ci in 0..s.junk.categories.len() {
                         let cat = s.junk.categories[ci]
@@ -73,21 +88,17 @@ pub fn draw_cleanup(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         } else {
                             .Indeterminate
                         }
-                        let r_st = st_table_row(mut v, p, is_sel)
-                        v.col("cat_$ci", ui.Box { w: .Fill, gap: 2.0f32, pad: ui.Insets.xy(SP_2, SP_2), style: r_st }) { mut v =>
+                        let r_st = if is_sel { cat_sel_st } else { cat_plain_st }
+                        v.col_ix(ci, ui.Box { w: .Fill, gap: 2.0f32, pad: ui.Insets.xy(SP_2, SP_2), style: r_st }) { mut v =>
                             v.on_click(Msg.SelectJunkCategory { idx: ci })
                             v.row("top", ui.Box { w: .Fill, gap: SP_1, align: .Center }) { mut v =>
                                 draw_checkbox(mut v, "chk", p, cs, Msg.ToggleJunkCategoryAll { idx: ci })
-                                let t_st = st_heading(mut v, p, FS_BASE)
-                                let sz = st_mono_right(mut v, FS_SM, if cat.total_bytes > 0 { p.ink_primary } else { p.ink_muted })
-                                v.text_box("t", truncate_middle(cat.title, 28), .Fill, .Hug, t_st)
+                                let sz = if cat.total_bytes > 0 { cat_sz_on } else { cat_sz_off }
+                                v.text_box("t", truncate_middle(cat.title, 28), .Fill, .Hug, cat_title_st)
                                 v.text_box("sz", format_bytes(cat.total_bytes), .Hug, .Hug, sz)
                             }
                             v.row("bot", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, pad: ui.Insets { left: SP_8 } }) { mut v =>
-                                let m = v.style(ui.Style {
-                                    color: .Some(if is_sel { p.ink_secondary } else { p.ink_muted }),
-                                    font: ui.Font { size_pt: FS_XS, face: ui.FACE_REGULAR, explicit_face: true },
-                                })
+                                let m = if is_sel { cat_sub_sel } else { cat_sub_plain }
                                 v.text_box("cnt", "${format_item_count(cat.items.len())} · ${format_bytes(cat.selected_bytes())} selected", .Fill, .Hug, m)
                                 if cat.risk is .Review {
                                     draw_inline_tag(mut v, "rev", p, "Review", p.warn)
@@ -146,35 +157,39 @@ pub fn draw_cleanup(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                             },
                         )
                     } else {
-                        v.scroll("det_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        let det_scroll_st = st_scroll(mut v)
+                        v.scroll("det_scroll", ui.Box { w: .Fill, h: .Fill, style: det_scroll_st }) { mut v =>
                             v.col("det_rows", ui.Box { w: .Fill, gap: 0.0f32, pad: ui.Insets.xy(SP_4, SP_1) }) { mut v =>
+                                let row_st = st_table_row(mut v, p, false)
+                                let n_st = st_heading(mut v, p, FS_BASE)
+                                let p_st = st_muted(mut v, p, FS_XS)
+                                let fc_st = st_mono_right(mut v, FS_XS, p.ink_muted)
+                                let sz_st = st_mono_right(mut v, FS_SM, p.ink_primary)
+                                let rule_st = v.style(ui.Style { bg: .Some(p.hairline_subtle) })
                                 for ii in 0..cat.items.len() {
                                     let it = cat.items[ii]
-                                    let r_st = st_table_row(mut v, p, false)
-                                    v.row("it_$ii", ui.Box { w: .Fill, gap: SP_2, align: .Center, pad: ui.Insets.xy(SP_2, SP_2), style: r_st }) { mut v =>
-                                        let cs: ui.kit.CheckState = if it.selected { .Checked } else { .Unchecked }
-                                        draw_checkbox(mut v, "c", p, cs, Msg.ToggleJunkItem { cat_idx, item_idx: ii })
-                                        draw_macos_file_icon(mut v, "ic", it.path, 20.0f32)
-                                        v.col("info", ui.Box { w: .Fill, gap: 2.0f32 }) { mut v =>
-                                            let n_st = st_heading(mut v, p, FS_BASE)
-                                            let p_st = st_muted(mut v, p, FS_XS)
-                                            v.text("n", truncate_tail(it.name, 40), n_st)
-                                            let raw_sub = if it.note.is_empty() {
-                                                shorten_home(it.path, s.home)
-                                            } else {
-                                                "${shorten_home(it.path, s.home)} · Partial"
+                                    v.col_ix(ii, ui.Box { w: .Fill, gap: 0.0f32 }) { mut v =>
+                                        v.row("r", ui.Box { w: .Fill, gap: SP_2, align: .Center, pad: ui.Insets.xy(SP_2, SP_2), style: row_st }) { mut v =>
+                                            let cs: ui.kit.CheckState = if it.selected { .Checked } else { .Unchecked }
+                                            draw_checkbox(mut v, "c", p, cs, Msg.ToggleJunkItem { cat_idx, item_idx: ii })
+                                            draw_macos_file_icon(mut v, "ic", it.path, 20.0f32)
+                                            v.col("info", ui.Box { w: .Fill, gap: 2.0f32 }) { mut v =>
+                                                v.text("n", truncate_tail(it.name, 40), n_st)
+                                                let raw_sub = if it.note.is_empty() {
+                                                    shorten_home(it.path, s.home)
+                                                } else {
+                                                    "${shorten_home(it.path, s.home)} · Partial"
+                                                }
+                                                v.text("p", truncate_middle(raw_sub, 52), p_st)
                                             }
-                                            v.text("p", truncate_middle(raw_sub, 52), p_st)
+                                            v.text_box("fc", format_count(it.file_count), .Fixed { pt: 64.0f32 }, .Hug, fc_st)
+                                            v.row("rev_slot", ui.Box { w: .Fixed { pt: 64.0f32 }, justify: .End, align: .Center }) { mut v =>
+                                                draw_button(mut v, "rev", p, "Reveal", .Ghost, .Neutral, Msg.RevealJunkItem { cat_idx, item_idx: ii })
+                                            }
+                                            v.text_box("sz", format_bytes(it.size_bytes), .Fixed { pt: 80.0f32 }, .Hug, sz_st)
                                         }
-                                        let fc_st = st_mono_right(mut v, FS_XS, p.ink_muted)
-                                        v.text_box("fc", format_count(it.file_count), .Fixed { pt: 64.0f32 }, .Hug, fc_st)
-                                        v.row("rev_slot", ui.Box { w: .Fixed { pt: 64.0f32 }, justify: .End, align: .Center }) { mut v =>
-                                            draw_button(mut v, "rev", p, "Reveal", .Ghost, .Neutral, Msg.RevealJunkItem { cat_idx, item_idx: ii })
-                                        }
-                                        let sz_st = st_mono_right(mut v, FS_SM, p.ink_primary)
-                                        v.text_box("sz", format_bytes(it.size_bytes), .Fixed { pt: 80.0f32 }, .Hug, sz_st)
+                                        v.rect("sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0f32 }, style: rule_st })
                                     }
-                                    draw_h_rule_subtle(mut v, "ir_$ii", p)
                                 }
                             }
                         }

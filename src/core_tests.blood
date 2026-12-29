@@ -165,8 +165,8 @@ test "scan_system_junk excludes dedicated caches from User App Caches and leaves
         std.sys.Fs.write("$google_other/meta.bin", payload)?
         std.sys.Fs.write("$trash_dir/deleted.txt", payload)?
 
-        let active_gen = std.sync.Shared.new_atomic(0u64)
-        defer std.sync.Shared.release_atomic(move active_gen)
+        let active_gen = new_scan_gen(0u64)
+        defer std.sync.Shared.release(move active_gen)
 
         let report = scan_system_junk(fake_home, active_gen, 0u64)
         // Category 0 = User App Caches: must contain Google/Updater, never Homebrew or Google/Chrome
@@ -247,8 +247,8 @@ test "blake3 2-stage duplicate finder groups identical files and keeps oldest or
             ScannedFile { path: p3.clone(), name: "different_same_size.bin", allocated_bytes: 8192, logical_bytes: 8192, mtime_secs: 1500 },
         ]
 
-        let active_gen = std.sync.Shared.new_atomic(0u64)
-        defer std.sync.Shared.release_atomic(move active_gen)
+        let active_gen = new_scan_gen(0u64)
+        defer std.sync.Shared.release(move active_gen)
 
         let groups = find_duplicates_blake3(files, active_gen, 0u64)
         assert groups.len() == 1
@@ -388,4 +388,237 @@ test "headless UI renders all 6 screens and confirm dialog without trapping" {
         }
         assert rendered == 22
     }
+}
+
+priv fn make_test_ui_state() -> AppState {
+    let junk_items: Vec<JunkItem> = [
+        JunkItem { name: "com.example.cache", path: "/Users/alice/Library/Caches/com.example.cache", size_bytes: 120_000_000, file_count: 42, selected: true },
+    ]
+    let junk_cats: Vec<JunkCategory> = [
+        JunkCategory { id: "user_caches", title: "User App Caches", subtitle: "Temp caches", badge: "Safe", risk: .Safe, items: move junk_items, total_bytes: 120_000_000 },
+    ]
+    let space_entries: Vec<SpaceEntry> = [
+        SpaceEntry { name: "Library", path: "/Users/alice/Library", size_bytes: 8_000_000_000, file_count: 500, is_dir: true, share_pct: 80.0 },
+        SpaceEntry { name: "Downloads", path: "/Users/alice/Downloads", size_bytes: 2_000_000_000, file_count: 25, is_dir: true, share_pct: 20.0 },
+    ]
+    let dup_copies: Vec<DuplicateCopy> = [
+        DuplicateCopy { name: "movie.mp4", path: "/Users/alice/Movies/movie.mp4", mtime_secs: 1000, is_original: true, selected: false },
+        DuplicateCopy { name: "movie copy.mp4", path: "/Users/alice/Downloads/movie copy.mp4", mtime_secs: 2000, is_original: false, selected: true },
+    ]
+    let app_leftovers: Vec<AppLeftover> = [
+        AppLeftover { label: "Caches", path: "/Users/alice/Library/Caches/com.example.app", size_bytes: 25_000_000, selected: true },
+    ]
+    AppState {
+        home: "/Users/alice",
+        macos_info: "Apple Silicon · macOS",
+        full_disk_access: true,
+        dry_run: true,
+        has_smart_care: true,
+        has_junk_scan: true,
+        junk: JunkScanReport { categories: move junk_cats, total_bytes: 120_000_000, selected_bytes: 120_000_000, item_count: 1, elapsed_ms: 12 },
+        has_space_scan: true,
+        space: SpaceLensSnapshot { root_path: "/Users/alice", total_bytes: 10_000_000_000, entries: move space_entries, elapsed_ms: 18 },
+        has_clutter_scan: true,
+        clutter: ClutterReport {
+            large_files: [ClutterFile { name: "archive.zip", path: "/Users/alice/Downloads/archive.zip", size_bytes: 600_000_000, mtime_secs: 1000, age_label: "2 months ago", kind_tag: "Archive", selected: false }],
+            installers: [ClutterFile { name: "Setup.dmg", path: "/Users/alice/Downloads/Setup.dmg", size_bytes: 250_000_000, mtime_secs: 1000, age_label: "1 month ago", kind_tag: "Installer", selected: true }],
+            duplicate_groups: [DuplicateGroup { hash_short: "abcdef012345", file_size: 40_000_000, wasted_bytes: 40_000_000, copies: move dup_copies }],
+            total_large_bytes: 600_000_000,
+            total_installer_bytes: 250_000_000,
+            total_duplicate_wasted: 40_000_000,
+            scanned_file_count: 120,
+            elapsed_ms: 15,
+        },
+        has_apps_scan: true,
+        apps: AppsReport {
+            apps: [InstalledApp { name: "ExampleApp", bundle_id: "com.example.app", version: "2.1.0", path: "/Applications/ExampleApp.app", bundle_bytes: 180_000_000, leftovers_bytes: 25_000_000, x86_slice_bytes: 45_000_000, arch: .Universal, is_running: false, selected: false, leftovers: move app_leftovers }],
+            total_apps_bytes: 180_000_000,
+            total_leftovers_bytes: 25_000_000,
+            total_universal_x86_bytes: 45_000_000,
+            universal_count: 1,
+            intel_count: 0,
+            elapsed_ms: 22,
+        },
+        perf: PerformanceSnapshot {
+            metrics: SystemMetrics { mem_total: 16_000_000_000, mem_used: 9_000_000_000, mem_wired: 2_000_000_000, mem_compressed: 1_500_000_000, cpu_user_pct: 12.5, cpu_sys_pct: 4.5, cpu_idle_pct: 83.0, cpu_cores: 10u32, thermal_state: 0u32, uptime_secs: 90_000, battery_pct: 84, battery_charging: 1 },
+            disk: DiskStats { total_bytes: 500_000_000_000, free_bytes: 180_000_000_000, available_important_bytes: 205_000_000_000, purgeable_bytes: 25_000_000_000, used_bytes: 320_000_000_000 },
+            processes: [ProcessRow { pid: 42, rss_bytes: 512_000_000, cpu_ms: 3400, threads: 12, name: "BloodClean", path: "/Applications/BloodClean" }],
+            launch_items: [LaunchItem { label: "com.example.agent", path: "/Users/alice/Library/LaunchAgents/com.example.agent.plist", scope: .UserAgent, size_bytes: 4096, removable: true }],
+        },
+    }
+}
+
+priv struct TestHarness {
+    state: AppState
+    emitted: Vec<Msg> = []
+}
+
+priv fn draw_harness(h: TestHarness, mut v: ui.View<Msg>) {
+    draw_app_scene(h.state, mut v)
+}
+
+priv fn on_harness(mut h: TestHarness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    h.emitted.push(move msg)
+    move cmds
+}
+
+priv fn send_test_input(
+    mut w: ui.Scene<Msg>,
+    mut h: TestHarness,
+    ev: ui.Input,
+    mailbox: std.sync.Shared<std.sync.Mutex<WorkerMailbox>>,
+) needs { std.sys.Fs, MacSys, MacUiSys, ui.desktop.Host } {
+    w.input_with(mut h, ev, draw_harness, on_harness)
+    let msgs = std.mem.take(mut h.emitted)
+    for m in move msgs {
+        handle_ui_msg(mut h.state, move m, mailbox)
+    }
+    w.invalidate()
+}
+
+test "FakeShell interactions drive tabs, toggles, confirm modal, and ui.desktop.Host.Memory" {
+    provide { std.sys.Host, MacSys, MacUiSys, ui.desktop.Host.Memory } {
+        let h = TestHarness { state: make_test_ui_state() }
+        let mailbox = std.sync.Shared.new_mutex(WorkerMailbox {})
+        defer std.sync.Shared.release_mutex(move mailbox)
+
+        let w = ui.Scene.open<Msg>(1024, 1220.0f32, 780.0f32)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_harness)
+        assert ui.lint_viewport_read(w) is .None
+
+        let sb = ui.key("app_root").child("main_split").child("sidebar_wrap").child("sidebar")
+
+        // Toggle Dark Mode & Dry Run Mode from sidebar controls
+        send_test_input(mut w, mut h, .Activate { id: sb.child("brand").child("th_sw") }, mailbox)
+        assert h.state.dark_mode
+        send_test_input(mut w, mut h, .Activate { id: sb.child("safety_dock").child("dry_sw") }, mailbox)
+        assert !h.state.dry_run
+        let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_harness)
+
+        // Switch to Space Lens and exercise native Choose Folder… dialog via Host.Memory
+        send_test_input(mut w, mut h, .Activate { id: sb.child("nav_group").child("nav_Space Lens") }, mailbox)
+        assert h.state.tab == .SpaceLens
+        let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_harness)
+
+        ui.desktop.MemoryDesktopCtrl.push_open_reply(.Some(["/Users/alice/Projects"]))
+        let sl_acts = ui.key("app_root").child("main_split").child("content_pane").child("sl_root").child("sl_hdr").child("top").child("acts")
+        send_test_input(mut w, mut h, .Activate { id: sl_acts.child("pick") }, mailbox)
+        assert ui.desktop.MemoryDesktopCtrl.open_calls().len() == 1
+        assert h.state.is_scanning
+        h.state.is_scanning = false
+        h.state.pending_job = .None
+
+        // Switch to Applications, enter ZeroFilter (Intel), then click Reset Filter CTA
+        send_test_input(mut w, mut h, .Activate { id: sb.child("nav_group").child("nav_Applications") }, mailbox)
+        assert h.state.tab == .Applications
+        let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_harness)
+        let apps_filters = ui.key("app_root").child("main_split").child("content_pane").child("apps_root").child("apps_hdr").child("filters")
+        send_test_input(mut w, mut h, .Activate { id: apps_filters.child("af_intel") }, mailbox)
+        assert h.state.apps_filter == .Intel
+        let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_harness)
+        let reset_cta = ui.key("app_root").child("main_split").child("content_pane").child("apps_root").child("apps_zero_filter").child("cta")
+        send_test_input(mut w, mut h, .Activate { id: reset_cta }, mailbox)
+        assert h.state.apps_filter == .All
+
+        // Trigger Reveal in Finder via ui.desktop.Host.Memory and verify revealed file record
+        let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_harness)
+        let rev_app = ui.key("app_root").child("main_split").child("content_pane").child("apps_root").child("apps_split").child("app_detail").child("d_hdr").child("rev_app")
+        send_test_input(mut w, mut h, .Activate { id: rev_app }, mailbox)
+        let revealed = ui.desktop.MemoryDesktopCtrl.revealed_files()
+        assert revealed.len() == 1
+        assert revealed[0] == "/Applications/ExampleApp.app"
+
+        // Open Cleanup confirm dialog and close with Escape
+        send_test_input(mut w, mut h, .Activate { id: sb.child("nav_group").child("nav_Cleanup") }, mailbox)
+        let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_harness)
+        let clean_btn = ui.key("app_root").child("main_split").child("content_pane").child("cl_root").child("cl_foot").child("clean_junk")
+        send_test_input(mut w, mut h, .Activate { id: clean_btn }, mailbox)
+        assert h.state.confirm is .CleanSelectedJunk
+        let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_harness)
+        send_test_input(mut w, mut h, .Key { key: .Escape }, mailbox)
+        assert h.state.confirm is .None
+    }
+}
+
+test "ui.lint_layout and ui.lint_contrast report zero critical defects across screens and themes" {
+    let tabs: Vec<NavTab> = [.SmartCare, .Cleanup, .SpaceLens, .MyClutter, .Applications, .Performance]
+    let dims: Vec<(f32, f32)> = [(1220.0f32, 780.0f32), (980.0f32, 640.0f32)]
+    let themes: Vec<bool> = [false, true]
+
+    for dim in dims {
+        let w = ui.Scene.open<Msg>(1024, dim.0, dim.1)
+        let sh = ui.FakeShell {}
+        for dark in themes {
+            for tab in tabs {
+                let state = make_test_ui_state()
+                state.dark_mode = dark
+                state.tab = tab
+                if tab == .Cleanup {
+                    state.banner_text = "Preview complete: 1 item (120 MB) checked."
+                    state.banner_is_error = false
+                } else if tab == .MyClutter {
+                    state.banner_text = "Could not move 1 item to Trash. Close apps using it and try again."
+                    state.banner_is_error = true
+                } else if tab == .Applications && !state.apps.apps.is_empty() {
+                    state.apps.apps[0].is_running = true
+                } else if tab == .Performance {
+                    state.last_maintenance = .Some(MaintenanceResult {
+                        task_name: "Flush DNS Cache",
+                        ok: true,
+                        detail: "Completed in 42 ms.",
+                    })
+                }
+                w.invalidate()
+                let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_app_scene)
+
+                let cfg = ui.LayoutLintConfig {
+                    theme: ui_theme_of(dark),
+                    check_viewport_read: true,
+                    check_text_below_6pt: true,
+                }
+                let findings = ui.lint_layout(w, cfg)
+                let contrast_findings: Vec<ui.LayoutFinding> = []
+                ui.lint_contrast(w, ui.ContrastConfig { theme: ui_theme_of(dark), min_text: 4.5f32, min_ui: 3.0f32 }, mut contrast_findings)
+
+                for f in findings {
+                    if f.rule is .ViewportRead
+                        || f.rule is .DuplicateSiblingKey
+                        || f.rule is .ZeroSizeInteractive
+                        || f.rule is .TinyHitTarget
+                        || f.rule is .CanvasOverflow
+                        || f.rule is .TextBelow6pt
+                    {
+                        dbg(f.detail.clone())
+                        assert false
+                    }
+                }
+                for cf in contrast_findings {
+                    let info = "dark=$dark tab=${tab.title()} node=${cf.node} measured=${cf.measured} limit=${cf.limit} detail=${cf.detail}"
+                    dbg(info)
+                }
+                assert contrast_findings.is_empty()
+            }
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn step_retained_zero_alloc(mut w: ui.Scene<Msg>, state: AppState, mut sh: ui.FakeShell) {
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_app_scene)
+}
+
+test "retained warm UI frame allocates zero heap memory" {
+    let state = make_test_ui_state()
+    state.tab = .Cleanup
+    let w = ui.Scene.open<Msg>(1024, 1220.0f32, 780.0f32)
+    let sh = ui.FakeShell {}
+    // Warm up two frames so caches, styles, and glyph metrics settle.
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_app_scene)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_app_scene)
+
+    let before = std.perf.heap_allocs()
+    step_retained_zero_alloc(mut w, state, mut sh)
+    let after = std.perf.heap_allocs()
+    assert after == before
 }

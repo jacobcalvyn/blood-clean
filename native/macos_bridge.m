@@ -369,17 +369,6 @@ int32_t bc_empty_user_trash(uint8_t *err_buf, size_t err_cap, uint64_t *out_err_
     }
 }
 
-int32_t bc_reveal_in_finder(const uint8_t *path_ptr, size_t path_len) {
-    if (!path_ptr || path_len == 0) return -1;
-    @autoreleasepool {
-        NSString *nsPath = bc_nsstring(path_ptr, path_len);
-        if (!nsPath || nsPath.length == 0) return -1;
-        NSURL *url = [NSURL fileURLWithPath:nsPath];
-        [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[url]];
-        return 0;
-    }
-}
-
 int32_t bc_check_full_disk_access(void) {
     @autoreleasepool {
         NSString *home = NSHomeDirectory();

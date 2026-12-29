@@ -101,29 +101,38 @@ pub fn draw_applications(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         }
 
         v.row("apps_split", ui.Box { w: .Fill, h: .Fill, gap: 0.0f32 }) { mut v =>
-            v.scroll("apps_list_scroll", ui.Box { w: .Fixed { pt: 312.0f32 }, h: .Fill }) { mut v =>
+            let apps_scroll_st = st_scroll(mut v)
+            v.scroll("apps_list_scroll", ui.Box { w: .Fixed { pt: 312.0f32 }, h: .Fill, style: apps_scroll_st }) { mut v =>
                 v.col("apps_list", ui.Box { w: .Fill, gap: SP_1, pad: ui.Insets.all(SP_2) }) { mut v =>
+                    let row_sel_st = st_table_row(mut v, p, true)
+                    let row_plain_st = st_table_row(mut v, p, false)
+                    let name_st = st_heading(mut v, p, FS_BASE)
+                    let sz_st = st_mono_right(mut v, FS_SM, p.ink_primary)
+                    let arch_sel_st = v.style(ui.Style {
+                        color: .Some(p.ink_secondary),
+                        font: ui.Font { size_pt: FS_XS, face: ui.FACE_REGULAR, explicit_face: true },
+                    })
+                    let arch_plain_st = v.style(ui.Style {
+                        color: .Some(p.ink_muted),
+                        font: ui.Font { size_pt: FS_XS, face: ui.FACE_REGULAR, explicit_face: true },
+                    })
+
                     for ai in 0..s.apps.apps.len() {
                         let app = s.apps.apps[ai]
                         if !app_matches_filter(app, s.apps_filter) { continue }
                         let is_sel = s.selected_app_idx == ai
-                        let r_st = st_table_row(mut v, p, is_sel)
+                        let r_st = if is_sel { row_sel_st } else { row_plain_st }
+                        let arch_st = if is_sel { arch_sel_st } else { arch_plain_st }
 
-                        v.row("app_$ai", ui.Box { w: .Fill, gap: SP_2, align: .Center, pad: ui.Insets.xy(SP_2, SP_2), style: r_st }) { mut v =>
+                        v.row_ix(ai, ui.Box { w: .Fill, gap: SP_2, align: .Center, pad: ui.Insets.xy(SP_2, SP_2), style: r_st }) { mut v =>
                             v.on_click(Msg.SelectApp { idx: ai })
                             draw_macos_file_icon(mut v, "ic", app.path, 28.0f32)
                             v.col("meta", ui.Box { w: .Fill, gap: 2.0f32 }) { mut v =>
                                 v.row("r1", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, gap: SP_2 }) { mut v =>
-                                    let n = st_heading(mut v, p, FS_BASE)
-                                    let sz = st_mono_right(mut v, FS_SM, p.ink_primary)
-                                    v.text_box("n", truncate_middle(app.name, 20), .Fill, .Hug, n)
-                                    v.text_box("sz", format_bytes(app.total_bytes()), .Hug, .Hug, sz)
+                                    v.text_box("n", truncate_middle(app.name, 20), .Fill, .Hug, name_st)
+                                    v.text_box("sz", format_bytes(app.total_bytes()), .Hug, .Hug, sz_st)
                                 }
                                 v.row("r2", ui.Box { w: .Hug, gap: SP_1, align: .Center }) { mut v =>
-                                    let arch_st = v.style(ui.Style {
-                                        color: .Some(if is_sel { p.ink_secondary } else { p.ink_muted }),
-                                        font: ui.Font { size_pt: FS_XS, face: ui.FACE_REGULAR, explicit_face: true },
-                                    })
                                     v.text_box("a", app.arch.label(), .Hug, .Hug, arch_st)
                                     if app.is_running {
                                         draw_inline_tag(mut v, "run", p, "Running", p.warn)
@@ -187,8 +196,9 @@ pub fn draw_applications(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     draw_h_rule(mut v, "ad_r2", p)
 
                     if app.is_running {
+                        let w_bg = ui.Color.mix_srgb(p.panel, p.warn, if p.dark { 0.14f32 } else { 0.09f32 })
                         let w_st = v.style(ui.Style {
-                            bg: .Some(p.warn.with_alpha(0.10f32)),
+                            bg: .Some(w_bg),
                             pad: ui.Insets.xy(SP_6, SP_2),
                         })
                         v.row("run_warn", ui.Box { w: .Fill, gap: SP_2, align: .Center, style: w_st }) { mut v =>
@@ -221,25 +231,29 @@ pub fn draw_applications(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                             },
                         )
                     } else {
-                        v.scroll("lf_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        let lf_scroll_st = st_scroll(mut v)
+                        v.scroll("lf_scroll", ui.Box { w: .Fill, h: .Fill, style: lf_scroll_st }) { mut v =>
                             v.col("lf_rows", ui.Box { w: .Fill, gap: 0.0f32, pad: ui.Insets.xy(SP_4, SP_1) }) { mut v =>
+                                let lf_row_st = st_table_row(mut v, p, false)
+                                let lbl_st = st_muted(mut v, p, FS_XS)
+                                let p_st = st_mono(mut v, FS_XS, p.ink_secondary)
+                                let sz_st = st_mono_right(mut v, FS_SM, p.ink_primary)
+                                let rule_st = v.style(ui.Style { bg: .Some(p.hairline_subtle) })
                                 for li in 0..app.leftovers.len() {
                                     let lf = app.leftovers[li]
-                                    let r_st = st_table_row(mut v, p, false)
-                                    v.row("lf_$li", ui.Box { w: .Fill, gap: SP_2, align: .Center, pad: ui.Insets.xy(SP_2, SP_2), style: r_st }) { mut v =>
-                                        let cs: ui.kit.CheckState = if lf.selected { .Checked } else { .Unchecked }
-                                        draw_checkbox(mut v, "c", p, cs, Msg.ToggleAppLeftover { app_idx, leftover_idx: li })
-                                        let lbl_st = st_muted(mut v, p, FS_XS)
-                                        v.text_box("lbl", lf.label, .Fixed { pt: 84.0f32 }, .Hug, lbl_st)
-                                        let p_st = st_mono(mut v, FS_XS, p.ink_secondary)
-                                        v.text_box("p", truncate_middle(shorten_home(lf.path, s.home), 48), .Fill, .Hug, p_st)
-                                        v.row("rev_slot", ui.Box { w: .Fixed { pt: 64.0f32 }, justify: .End, align: .Center }) { mut v =>
-                                            draw_button(mut v, "rev", p, "Reveal", .Ghost, .Neutral, Msg.RevealAppLeftover { app_idx, leftover_idx: li })
+                                    v.col_ix(li, ui.Box { w: .Fill, gap: 0.0f32 }) { mut v =>
+                                        v.row("r", ui.Box { w: .Fill, gap: SP_2, align: .Center, pad: ui.Insets.xy(SP_2, SP_2), style: lf_row_st }) { mut v =>
+                                            let cs: ui.kit.CheckState = if lf.selected { .Checked } else { .Unchecked }
+                                            draw_checkbox(mut v, "c", p, cs, Msg.ToggleAppLeftover { app_idx, leftover_idx: li })
+                                            v.text_box("lbl", lf.label, .Fixed { pt: 84.0f32 }, .Hug, lbl_st)
+                                            v.text_box("p", truncate_middle(shorten_home(lf.path, s.home), 48), .Fill, .Hug, p_st)
+                                            v.row("rev_slot", ui.Box { w: .Fixed { pt: 64.0f32 }, justify: .End, align: .Center }) { mut v =>
+                                                draw_button(mut v, "rev", p, "Reveal", .Ghost, .Neutral, Msg.RevealAppLeftover { app_idx, leftover_idx: li })
+                                            }
+                                            v.text_box("sz", format_bytes(lf.size_bytes), .Fixed { pt: 76.0f32 }, .Hug, sz_st)
                                         }
-                                        let sz = st_mono_right(mut v, FS_SM, p.ink_primary)
-                                        v.text_box("sz", format_bytes(lf.size_bytes), .Fixed { pt: 76.0f32 }, .Hug, sz)
+                                        v.rect("sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0f32 }, style: rule_st })
                                     }
-                                    draw_h_rule_subtle(mut v, "lfr_$li", p)
                                 }
                             }
                         }

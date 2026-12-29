@@ -41,7 +41,7 @@ pub fn JunkCategory.selected_bytes(c: JunkCategory) -> u64 {
     let sum: u64 = 0
     for item in c.items {
         if item.selected {
-            sum += item.size_bytes
+            sum = sum.saturating_add(item.size_bytes)
         }
     }
     sum
@@ -75,14 +75,14 @@ pub fn JunkScanReport.recompute_totals(mut r: JunkScanReport) {
         let item_len = r.categories[ci].items.len()
         for ii in 0..item_len {
             let sz = r.categories[ci].items[ii].size_bytes
-            cat_total += sz
-            count += 1
+            cat_total = cat_total.saturating_add(sz)
+            count = count.saturating_add(1)
             if r.categories[ci].items[ii].selected {
-                sel += sz
+                sel = sel.saturating_add(sz)
             }
         }
         r.categories[ci].total_bytes = cat_total
-        total += cat_total
+        total = total.saturating_add(cat_total)
     }
     r.total_bytes = total
     r.selected_bytes = sel
@@ -100,12 +100,12 @@ priv struct CategoryMeta {
 /// Scans all macOS junk categories safely under the user's home directory without double-counting.
 pub fn scan_system_junk(
     home: str,
-    active_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
     gen: u64,
 ) -> JunkScanReport needs { std.sys.Fs, MacSys } {
     let t0 = std.perf.now_ns()
-    let claimed: Set<str> = Set.new()
-    let claimed_parents: Set<str> = Set.new()
+    let claimed = new_secure_str_set()
+    let claimed_parents = new_secure_str_set()
     let caches_dir = "$home/Library/Caches"
 
     // Scan dedicated categories first so their paths are excluded from generic User App Caches.
@@ -236,7 +236,7 @@ pub fn scan_system_junk(
     )
 
     // 2. User System & App Logs
-    let empty_set: Set<str> = Set.new()
+    let empty_set = new_secure_str_set()
     let user_logs = scan_dir_children_as_category(
         CategoryMeta {
             id: "user_logs",
@@ -292,11 +292,11 @@ pub fn scan_system_junk(
 priv fn register_claimed_path(
     path: str,
     caches_dir: str,
-    mut claimed: Set<str>,
-    mut claimed_parents: Set<str>,
+    mut claimed: std.SecureMap<str, bool>,
+    mut claimed_parents: std.SecureMap<str, bool>,
 ) {
     let low_p = ascii_lower(normalize_lexical_path(path))
-    let _ = claimed.insert(low_p.clone())
+    claimed.insert(low_p.clone(), true)
 
     let low_caches = "${ascii_lower(normalize_lexical_path(caches_dir))}/"
     if low_p.starts_with(low_caches) {
@@ -306,14 +306,15 @@ priv fn register_claimed_path(
         let slash_ix = find_slash_from(low_p, rest_start)
         if slash_ix > rest_start {
             let parent_slice: view str = low_p[0..slash_ix]
-            let _ = claimed_parents.insert(parent_slice.to_owned())
+            claimed_parents.insert(parent_slice.to_owned(), true)
         }
     }
 }
 
 priv fn find_slash_from(s: str, start: u64) -> u64 {
-    for i in start..s.len() {
-        if s.byte(i) == '/' { return i }
+    let bytes: [u8] = s
+    for i in start..bytes.len() {
+        if bytes[i] == '/' { return i }
     }
     0
 }
@@ -323,9 +324,9 @@ priv fn scan_dir_children_as_category(
     dir: str,
     default_selected: bool,
     is_trash: bool,
-    claimed: Set<str>,
-    claimed_parents: Set<str>,
-    active_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    claimed: std.SecureMap<str, bool>,
+    claimed_parents: std.SecureMap<str, bool>,
+    active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
     gen: u64,
 ) -> JunkCategory needs { std.sys.Fs, MacSys } {
     let items: Vec<JunkItem> = []
@@ -342,10 +343,10 @@ priv fn scan_dir_children_as_category(
         }
         let child = join_child(dir, entry.name)
         let low_child = ascii_lower(normalize_lexical_path(child))
-        if claimed.contains(low_child) {
+        if claimed.contains_str(low_child) {
             continue
         }
-        if claimed_parents.contains(low_child) {
+        if claimed_parents.contains_str(low_child) {
             // Descend one level so non-claimed sibling caches (e.g. Google/GoogleUpdater) stay visible without overlapping Chrome.
             let sub_entries = (try std.sys.Fs.list(child)).ok() ?? []
             for sub in sub_entries {
@@ -353,7 +354,7 @@ priv fn scan_dir_children_as_category(
                 if sub.name == ".DS_Store" || sub.name == "." || sub.name == ".." { continue }
                 let sub_path = join_child(child, sub.name)
                 let low_sub = ascii_lower(normalize_lexical_path(sub_path))
-                if claimed.contains(low_sub) { continue }
+                if claimed.contains_str(low_sub) { continue }
                 let m = measure_path(sub_path, 25_000, 12u32, active_gen, gen)
                 if m.allocated_bytes >= 64_000 {
                     items.push(JunkItem {
@@ -390,7 +391,7 @@ priv fn scan_dir_children_as_category(
 
     let total: u64 = 0
     for it in items {
-        total += it.size_bytes
+        total = total.saturating_add(it.size_bytes)
     }
 
     JunkCategory {
@@ -409,9 +410,9 @@ priv fn scan_explicit_targets(
     targets: Vec<(str, str)>,
     default_selected: bool,
     caches_dir: str,
-    mut claimed: Set<str>,
-    mut claimed_parents: Set<str>,
-    active_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    mut claimed: std.SecureMap<str, bool>,
+    mut claimed_parents: std.SecureMap<str, bool>,
+    active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
     gen: u64,
 ) -> JunkCategory needs { std.sys.Fs, MacSys } {
     let items: Vec<JunkItem> = []
@@ -441,7 +442,7 @@ priv fn scan_explicit_targets(
     items.sort_by { a, b => b.size_bytes.cmp(a.size_bytes) }
     let total: u64 = 0
     for it in items {
-        total += it.size_bytes
+        total = total.saturating_add(it.size_bytes)
     }
 
     JunkCategory {

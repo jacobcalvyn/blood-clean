@@ -56,7 +56,7 @@ pub fn AppArch.label(a: AppArch) -> str {
 }
 
 pub fn InstalledApp.total_bytes(a: InstalledApp) -> u64 {
-    a.bundle_bytes + a.leftovers_bytes
+    a.bundle_bytes.saturating_add(a.leftovers_bytes)
 }
 
 /// Inspects a Mach-O binary header using `binfmt` to detect Apple Silicon, Universal, or Intel architecture
@@ -76,7 +76,7 @@ pub fn inspect_macho_arch(bytes: [u8]) -> (AppArch, u64) {
                     has_arm64 = true
                 } else if sl.cputype == CPU_TYPE_X86_64 {
                     has_x86 = true
-                    x86_bytes += sl.size
+                    x86_bytes = x86_bytes.saturating_add(sl.size)
                 }
             }
             if has_arm64 && has_x86 {
@@ -136,22 +136,22 @@ pub fn AppsReport.recompute_totals(mut r: AppsReport) {
     let total_x86: u64 = 0
     let univ_cnt: u64 = 0
     let intel_cnt: u64 = 0
-    let seen_lf: Set<str> = Set.new()
+    let seen_lf = new_secure_str_set()
 
     for app in r.apps {
-        total_apps += app.bundle_bytes
+        total_apps = total_apps.saturating_add(app.bundle_bytes)
         for lf in app.leftovers {
             let k = ascii_lower(normalize_lexical_path(lf.path))
-            if !seen_lf.contains(k) {
-                let _ = seen_lf.insert(move k)
-                total_left += lf.size_bytes
+            if !seen_lf.contains_str(k) {
+                seen_lf.insert(move k, true)
+                total_left = total_left.saturating_add(lf.size_bytes)
             }
         }
         if app.arch is .Universal {
-            univ_cnt += 1
-            total_x86 += app.x86_slice_bytes
+            univ_cnt = univ_cnt.saturating_add(1)
+            total_x86 = total_x86.saturating_add(app.x86_slice_bytes)
         } else if app.arch is .IntelOnly {
-            intel_cnt += 1
+            intel_cnt = intel_cnt.saturating_add(1)
         }
     }
 
@@ -165,7 +165,7 @@ pub fn AppsReport.recompute_totals(mut r: AppsReport) {
 /// Scans `/Applications` and `~/Applications` for installed `.app` bundles and their user Library leftovers.
 pub fn scan_applications(
     home: str,
-    active_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
     gen: u64,
 ) -> AppsReport needs { std.sys.Fs, MacSys } {
     let t0 = std.perf.now_ns()
@@ -196,7 +196,7 @@ pub fn scan_applications(
             let leftovers = find_app_leftovers(home, fallback_name, meta, active_gen, gen)
             let leftovers_sum: u64 = 0
             for lf in leftovers {
-                leftovers_sum += lf.size_bytes
+                leftovers_sum = leftovers_sum.saturating_add(lf.size_bytes)
             }
             let running = is_app_running(meta.bundle_id)
 
@@ -231,13 +231,13 @@ priv fn find_app_leftovers(
     home: str,
     bundle_name: str,
     meta: AppPlistMeta,
-    active_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
     gen: u64,
 ) -> Vec<AppLeftover> needs { std.sys.Fs, MacSys } {
     let display_name = meta.display_name
     let bundle_id = meta.bundle_id
     let out: Vec<AppLeftover> = []
-    let seen: Set<str> = Set.new()
+    let seen = new_secure_str_set()
 
     if !bundle_id.is_empty() {
         check_leftover_candidate("Preferences", "$home/Library/Preferences/$bundle_id.plist", mut seen, mut out, active_gen, gen)
@@ -269,14 +269,15 @@ priv fn find_app_leftovers(
 priv fn check_leftover_candidate(
     label: str,
     path: str,
-    mut seen: Set<str>,
+    mut seen: std.SecureMap<str, bool>,
     mut out: Vec<AppLeftover>,
-    active_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
     gen: u64,
 ) needs { std.sys.Fs, MacSys } {
-    if seen.contains(path) { return }
+    let key = ascii_lower(normalize_lexical_path(path))
+    if seen.contains_str(key) { return }
     if lstat_path(path) is .None { return }
-    let _ = seen.insert(path.clone())
+    seen.insert(move key, true)
     let m = measure_path(path, 12_000, 8u32, active_gen, gen)
     out.push(AppLeftover {
         label: label.clone(),

@@ -38,23 +38,23 @@ pub struct ClutterReport {
 }
 
 pub fn ClutterReport.selected_bytes(r: ClutterReport) -> u64 {
-    let seen: Set<str> = Set.new()
+    let seen = new_secure_str_set()
     let sum: u64 = 0
     for f in r.large_files {
         if f.selected {
             let k = ascii_lower(normalize_lexical_path(f.path))
-            if !seen.contains(k) {
-                let _ = seen.insert(move k)
-                sum += f.size_bytes
+            if !seen.contains_str(k) {
+                seen.insert(move k, true)
+                sum = sum.saturating_add(f.size_bytes)
             }
         }
     }
     for f in r.installers {
         if f.selected {
             let k = ascii_lower(normalize_lexical_path(f.path))
-            if !seen.contains(k) {
-                let _ = seen.insert(move k)
-                sum += f.size_bytes
+            if !seen.contains_str(k) {
+                seen.insert(move k, true)
+                sum = sum.saturating_add(f.size_bytes)
             }
         }
     }
@@ -62,9 +62,9 @@ pub fn ClutterReport.selected_bytes(r: ClutterReport) -> u64 {
         for c in g.copies {
             if c.selected {
                 let k = ascii_lower(normalize_lexical_path(c.path))
-                if !seen.contains(k) {
-                    let _ = seen.insert(move k)
-                    sum += g.file_size
+                if !seen.contains_str(k) {
+                    seen.insert(move k, true)
+                    sum = sum.saturating_add(g.file_size)
                 }
             }
         }
@@ -75,7 +75,7 @@ pub fn ClutterReport.selected_bytes(r: ClutterReport) -> u64 {
 /// Scans user folders for large/old files, forgotten installers, and exact BLAKE3 duplicates.
 pub fn scan_my_clutter(
     home: str,
-    active_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
     gen: u64,
 ) -> ClutterReport needs { std.sys.Fs, MacSys } {
     let t0 = std.perf.now_ns()
@@ -102,7 +102,7 @@ pub fn scan_my_clutter(
     // 1. Large & Old files (>= 50 MB) and Forgotten Installers (.dmg, .pkg, .iso, .xip in Downloads)
     let large_files: Vec<ClutterFile> = []
     let installers: Vec<ClutterFile> = []
-    let seen_inst: Set<str> = Set.new()
+    let seen_inst = new_secure_str_set()
     let downloads_dir = "$home/Downloads"
     let downloads_prefix = "$home/Downloads/"
 
@@ -111,8 +111,8 @@ pub fn scan_my_clutter(
         let ext_tag = classify_clutter_ext(f.name)
         if f.path.starts_with(downloads_prefix) && is_installer_name(f.name) {
             let k = ascii_lower(normalize_lexical_path(f.path))
-            if !seen_inst.contains(k) {
-                let _ = seen_inst.insert(move k)
+            if !seen_inst.contains_str(k) {
+                seen_inst.insert(move k, true)
                 installers.push(ClutterFile {
                     name: f.name.clone(),
                     path: f.path.clone(),
@@ -144,8 +144,8 @@ pub fn scan_my_clutter(
         for f in dl_small {
             if !is_installer_name(f.name) { continue }
             let k = ascii_lower(normalize_lexical_path(f.path))
-            if seen_inst.contains(k) { continue }
-            let _ = seen_inst.insert(move k)
+            if seen_inst.contains_str(k) { continue }
+            seen_inst.insert(move k, true)
             installers.push(ClutterFile {
                 name: f.name.clone(),
                 path: f.path.clone(),
@@ -165,15 +165,16 @@ pub fn scan_my_clutter(
     if installers.len() > 60 { installers.truncate(60) }
 
     let total_large: u64 = 0
-    for f in large_files { total_large += f.size_bytes }
+    for f in large_files { total_large = total_large.saturating_add(f.size_bytes) }
     let total_installers: u64 = 0
-    for f in installers { total_installers += f.size_bytes }
+    for f in installers { total_installers = total_installers.saturating_add(f.size_bytes) }
 
-    // 2. Two-stage BLAKE3 duplicate detection (size bucket -> quick head/tail hash -> full BLAKE3)
+    // 2. Two-stage BLAKE3 duplicate detection (size bucket -> quick head/tail hash -> full BLAKE3).
+    // Note: `std.hash.Blake3` is pre-alpha and used here strictly for local offline file equality bucketing, never security/auth.
     let dup_groups = find_duplicates_blake3(all_files, active_gen, gen)
     let wasted: u64 = 0
     for g in dup_groups {
-        wasted += g.wasted_bytes
+        wasted = wasted.saturating_add(g.wasted_bytes)
     }
 
     let elapsed_ms = (std.perf.now_ns() - t0) / 1_000_000
@@ -189,14 +190,14 @@ pub fn scan_my_clutter(
     }
 }
 
-/// Runs exact 2-stage BLAKE3 duplicate detection on a list of files.
+/// Runs exact 2-stage BLAKE3 duplicate detection on a list of files using HashDoS-safe `std.SecureMap` buckets.
 pub fn find_duplicates_blake3(
     files: Vec<ScannedFile>,
-    active_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
     gen: u64,
 ) -> Vec<DuplicateGroup> needs { std.sys.Fs } {
     // Stage 1: Group indices by exact logical byte length.
-    let by_size: Map<u64, Vec<u64>> = Map.new()
+    let by_size: std.SecureMap<u64, Vec<u64>> = new_secure_map()
     for i in 0..files.len() {
         let sz = files[i].logical_bytes
         if sz == 0 { continue }
@@ -206,7 +207,7 @@ pub fn find_duplicates_blake3(
     }
 
     // Stage 2: For buckets with >= 2 files, hash head+tail 4 KiB first.
-    let partial_buckets: Map<str, Vec<u64>> = Map.new()
+    let partial_buckets: std.SecureMap<str, Vec<u64>> = new_secure_map()
     let size_keys = by_size.keys_view()
     for k in size_keys {
         if is_cancelled(active_gen, gen) { break }
@@ -223,11 +224,11 @@ pub fn find_duplicates_blake3(
     }
 
     // Stage 3: Full streaming BLAKE3 verification on partial matches.
-    let full_buckets: Map<str, Vec<u64>> = Map.new()
+    let full_buckets: std.SecureMap<str, Vec<u64>> = new_secure_map()
     let pkeys = partial_buckets.keys_view()
     for pk in pkeys {
         if is_cancelled(active_gen, gen) { break }
-        let .Some(idxs) = partial_buckets.get_view(pk) else { continue }
+        let .Some(idxs) = partial_buckets.get_view_str(pk) else { continue }
         if idxs.len() < 2 { continue }
         for idx in idxs {
             if is_cancelled(active_gen, gen) { break }
@@ -241,7 +242,7 @@ pub fn find_duplicates_blake3(
     let groups: Vec<DuplicateGroup> = []
     let fkeys = full_buckets.keys_view()
     for fk in fkeys {
-        let .Some(idxs) = full_buckets.get_view(fk) else { continue }
+        let .Some(idxs) = full_buckets.get_view_str(fk) else { continue }
         if idxs.len() < 2 { continue }
 
         let file_size = files[idxs[0]].logical_bytes
@@ -270,7 +271,7 @@ pub fn find_duplicates_blake3(
             })
         }
 
-        let wasted = file_size * (copies.len() - 1)
+        let wasted = file_size.saturating_mul(copies.len() - 1)
         let short_len = if fk.len() >= 12 { 12 } else { fk.len() }
         let short_v: view str = fk[0..short_len]
         groups.push(DuplicateGroup {
@@ -368,9 +369,10 @@ priv fn classify_clutter_ext(name: str) -> str {
 }
 
 pub fn ascii_lower(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len())
-    for i in 0..s.len() {
-        let b = s.byte(i)
+    let bytes: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    for i in 0..bytes.len() {
+        let b = bytes[i]
         if b >= 'A' && b <= 'Z' {
             out.push_byte(b + 32u8)
         } else {

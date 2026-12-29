@@ -23,7 +23,7 @@ pub struct SpaceLensSnapshot {
 /// and sorts descending by allocated bytes.
 pub fn scan_space_lens(
     dir: str,
-    active_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
     gen: u64,
 ) -> SpaceLensSnapshot needs { std.sys.Fs, MacSys } {
     let t0 = std.perf.now_ns()
@@ -42,7 +42,7 @@ pub fn scan_space_lens(
         let .Some(st) = lstat_path(child) else { continue }
         if st.kind == KIND_DIR {
             let m = measure_path(child, 35_000, 12u32, active_gen, gen)
-            total += m.allocated_bytes
+            total = total.saturating_add(m.allocated_bytes)
             entries.push(SpaceEntry {
                 name: item.name.clone(),
                 path: move child,
@@ -53,7 +53,7 @@ pub fn scan_space_lens(
                 truncated: m.truncated,
             })
         } else if st.kind == KIND_FILE {
-            total += st.allocated
+            total = total.saturating_add(st.allocated)
             entries.push(SpaceEntry {
                 name: item.name.clone(),
                 path: move child,
@@ -90,14 +90,15 @@ pub fn scan_space_lens(
 /// Returns parent directory for Space Lens breadcrumb navigation.
 pub fn parent_dir_or_root(path: str) -> str {
     if path.is_empty() || path == "/" { return "/" }
-    let end = path.len()
-    while end > 1 && path.byte(end - 1) == '/' {
+    let bytes: [u8] = path
+    let end = bytes.len()
+    while end > 1 && bytes[end - 1] == '/' {
         end -= 1
     }
     let i = end
     while i > 0 {
         i -= 1
-        if path.byte(i) == '/' {
+        if bytes[i] == '/' {
             if i == 0 { return "/" }
             let slice: view str = path[0..i]
             return slice.to_owned()

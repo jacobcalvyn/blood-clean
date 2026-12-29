@@ -38,7 +38,8 @@ pub fn draw_smart_care(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         draw_h_rule(mut v, "sc_hdr_rule", p)
 
         // Scrollable Full-Viewport Workbench (fits cleanly inside 1220x780 without clipping bottom cards)
-        v.scroll("sc_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let sc_scroll_st = st_scroll(mut v)
+        v.scroll("sc_scroll", ui.Box { w: .Fill, h: .Fill, style: sc_scroll_st }) { mut v =>
             v.col("sc_body", ui.Box { w: .Fill, gap: SP_3, pad: ui.Insets.xy(SP_6, SP_4) }) { mut v =>
                 // Top Asymmetric Hero Split (exact 204pt matched height)
                 v.row("sc_hero_row", ui.Box { w: .Fill, gap: SP_4 }) { mut v =>
@@ -86,9 +87,8 @@ pub fn draw_smart_care(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                             }
                         }
 
-                        // Native macOS Segmented Storage Bar (viewport-responsive, no purgeable double-count)
-                        v.reads_viewport = true
-                        let raw_bar_w = v.vw - 232.0f32 - 48.0f32 - 296.0f32 - 16.0f32 - 32.0f32
+                        // Native macOS Segmented Storage Bar (viewport-responsive via v.vp(), no purgeable double-count)
+                        let raw_bar_w = v.vp().w - 232.0f32 - 48.0f32 - 296.0f32 - 16.0f32 - 32.0f32
                         let bar_w: f32 = if raw_bar_w > 560.0f32 {
                             560.0f32
                         } else if raw_bar_w < 240.0f32 {
@@ -326,18 +326,21 @@ pub fn draw_smart_care(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         }
                         draw_h_rule(mut v, "ph_r", p)
                         let show_p = if s.perf.processes.len() < 4 { s.perf.processes.len() } else { 4 }
+                        let sp_name_st = st_heading(mut v, p, FS_SM)
+                        let sp_pid_st = st_mono(mut v, FS_XS, p.ink_muted)
+                        let sp_rss_st = st_mono_right(mut v, FS_SM, p.ink_primary)
+                        let sp_rule_st = v.style(ui.Style { bg: .Some(p.hairline_subtle) })
                         for pi in 0..show_p {
                             let pr = s.perf.processes[pi]
-                            v.row("sp_$pi", ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_4, SP_2) }) { mut v =>
-                                let n = st_heading(mut v, p, FS_SM)
-                                let pid = st_mono(mut v, FS_XS, p.ink_muted)
-                                let rss = st_mono_right(mut v, FS_SM, p.ink_primary)
-                                v.text_box("n", truncate_tail(pr.name, 36), .Fill, .Hug, n)
-                                v.text_box("pid", "PID ${pr.pid}", .Hug, .Hug, pid)
-                                v.text_box("rss", format_bytes_binary(pr.rss_bytes), .Fixed { pt: 76.0f32 }, .Hug, rss)
-                            }
-                            if pi + 1 < show_p {
-                                draw_h_rule_subtle(mut v, "spr_$pi", p)
+                            v.col_ix(pi, ui.Box { w: .Fill, gap: 0.0f32 }) { mut v =>
+                                v.row("r", ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_4, SP_2) }) { mut v =>
+                                    v.text_box("n", truncate_tail(pr.name, 36), .Fill, .Hug, sp_name_st)
+                                    v.text_box("pid", "PID ${pr.pid}", .Hug, .Hug, sp_pid_st)
+                                    v.text_box("rss", format_bytes_binary(pr.rss_bytes), .Fixed { pt: 76.0f32 }, .Hug, sp_rss_st)
+                                }
+                                if pi + 1 < show_p {
+                                    v.rect("sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0f32 }, style: sp_rule_st })
+                                }
                             }
                         }
                     }
@@ -359,19 +362,22 @@ pub fn draw_smart_care(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                             draw_sc_quick_task(s, p, mut v, "qm3", "Reload QuickLook Generators", "Refresh Finder preview extensions", .ResetQuickLookGenerators)
                         } else {
                             let show_n = if s.audit_log.len() < 4 { s.audit_log.len() } else { 4 }
+                            let ar_path_st = st_mono(mut v, FS_XS, p.ink_secondary)
+                            let ar_sz_st = st_mono_right(mut v, FS_XS, p.ink_primary)
+                            let ar_rule_st = v.style(ui.Style { bg: .Some(p.hairline_subtle) })
                             for i in 0..show_n {
                                 let rec = s.audit_log[s.audit_log.len() - 1 - i]
-                                v.row("ar_$i", ui.Box { w: .Fill, gap: SP_2, align: .Center, pad: ui.Insets.xy(SP_4, SP_2) }) { mut v =>
-                                    let tc = if rec.dry_run { p.warn } else if rec.ok { p.ok } else { p.danger }
-                                    let tl = if rec.dry_run { "Dry run" } else if rec.ok { "Trash" } else { "Blocked" }
-                                    draw_inline_tag(mut v, "tg", p, tl, tc)
-                                    let p_st = st_mono(mut v, FS_XS, p.ink_secondary)
-                                    let sz_st = st_mono_right(mut v, FS_XS, p.ink_primary)
-                                    v.text_box("p", truncate_middle(shorten_home(rec.path, s.home), 26), .Fill, .Hug, p_st)
-                                    v.text_box("sz", format_bytes(rec.bytes_freed), .Fixed { pt: 64.0f32 }, .Hug, sz_st)
-                                }
-                                if i + 1 < show_n {
-                                    draw_h_rule_subtle(mut v, "arr_$i", p)
+                                v.col_ix(i, ui.Box { w: .Fill, gap: 0.0f32 }) { mut v =>
+                                    v.row("r", ui.Box { w: .Fill, gap: SP_2, align: .Center, pad: ui.Insets.xy(SP_4, SP_2) }) { mut v =>
+                                        let tc = if rec.dry_run { p.warn } else if rec.ok { p.ok } else { p.danger }
+                                        let tl = if rec.dry_run { "Dry run" } else if rec.ok { "Trash" } else { "Blocked" }
+                                        draw_inline_tag(mut v, "tg", p, tl, tc)
+                                        v.text_box("p", truncate_middle(shorten_home(rec.path, s.home), 26), .Fill, .Hug, ar_path_st)
+                                        v.text_box("sz", format_bytes(rec.bytes_freed), .Fixed { pt: 64.0f32 }, .Hug, ar_sz_st)
+                                    }
+                                    if i + 1 < show_n {
+                                        v.rect("sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0f32 }, style: ar_rule_st })
+                                    }
                                 }
                             }
                         }

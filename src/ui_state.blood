@@ -53,6 +53,7 @@ pub enum Msg {
     StartSmartCare
     StartJunkScan
     StartSpaceLens { preset: u64 }
+    ChooseSpaceFolder
     RescanSpaceLens
     SpaceDrillInto { idx: u64 }
     SpaceGoUp
@@ -167,13 +168,13 @@ pub fn NavTab.title(t: NavTab) -> str {
 }
 
 pub fn AppState.smart_care_reclaimable(s: AppState) -> u64 {
-    s.junk.selected_bytes + s.clutter.selected_bytes()
+    s.junk.selected_bytes.saturating_add(s.clutter.selected_bytes())
 }
 
 pub fn AppState.push_audit(mut s: AppState, move rec: CleanRecord) {
     if rec.ok && !rec.dry_run {
-        s.total_freed_session += rec.bytes_freed
-        s.cleaned_count_session += 1
+        s.total_freed_session = s.total_freed_session.saturating_add(rec.bytes_freed)
+        s.cleaned_count_session = s.cleaned_count_session.saturating_add(1)
     }
     s.audit_log.push(move rec)
     if s.audit_log.len() > 24 {

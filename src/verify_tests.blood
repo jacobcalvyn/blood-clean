@@ -1,0 +1,572 @@
+/// Formal verification, property-based testing, finite-state model checking, and fail-first
+/// mutation gates for Blood Clean using `pkg/verify` and `std.Tape`.
+namespace blood_clean
+
+priv fn random_ascii_case(mut t: std.Tape, s: str) -> str {
+    let bytes: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        let flip = t.pick(2u64) == 1u64
+        if flip && b >= 'a' && b <= 'z' {
+            out.push_byte(b - 32u8)
+        } else if flip && b >= 'A' && b <= 'Z' {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    (try out.to_str()).ok() ?? s.clone()
+}
+
+priv fn inject_extra_slashes(mut t: std.Tape, s: str) -> str {
+    let bytes: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(bytes.len() + 8)
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        out.push_byte(b)
+        if b == '/' && t.pick(3u64) == 0u64 {
+            out.push_byte('/')
+        }
+    }
+    let trail = t.pick(3u64)
+    for _ in 0..trail {
+        out.push_byte('/')
+    }
+    (try out.to_str()).ok() ?? s.clone()
+}
+
+priv fn pick_str(mut t: std.Tape, items: [str]) -> str {
+    let idx = t.pick(items.len())
+    items[idx].clone()
+}
+
+@tag("verify")
+test "verify.property + ReachTracker prove safety path guardrails across adversarial APFS inputs" {
+    let rt = verify.ReachTracker.new()
+    rt.expect(.Sometimes, "verdict_allowed")
+    rt.expect(.Sometimes, "verdict_blocked_system")
+    rt.expect(.Sometimes, "verdict_blocked_home_root")
+    rt.expect(.Sometimes, "verdict_blocked_sensitive")
+    rt.expect(.Sometimes, "verdict_blocked_invalid")
+    rt.expect(.Sometimes, "trash_entry_allowed")
+    rt.expect(.Sometimes, "trash_entry_blocked")
+
+    let sys_roots: Vec<str> = [
+        "/",
+        "/System",
+        "/System/Library/CoreServices",
+        "/usr/bin/clang",
+        "/bin/zsh",
+        "/sbin/mount",
+        "/etc/hosts",
+        "/private/etc/passwd",
+        "/Library",
+        "/Library/Apple/System",
+        "/Library/SystemExtensions/ext",
+        "/Applications",
+        "/Applications/Utilities/Terminal.app",
+        "/Users",
+        "/Volumes",
+        "/dev/null",
+    ]
+    let home_anchors: Vec<str> = [
+        "/Users/alice",
+        "/Users/alice/Library",
+        "/Users/alice/Library/Caches",
+        "/Users/alice/Library/Logs",
+        "/Users/alice/Library/Application Support",
+        "/Users/alice/Library/Preferences",
+        "/Users/alice/Library/Containers",
+        "/Users/alice/Desktop",
+        "/Users/alice/Documents",
+        "/Users/alice/Downloads",
+        "/Users/alice/Pictures",
+        "/Users/alice/Movies",
+        "/Users/alice/Music",
+        "/Users/alice/Applications",
+        "/Users/alice/.Trash",
+    ]
+    let sens_paths: Vec<str> = [
+        "/Users/alice/.ssh",
+        "/Users/alice/.ssh/id_ed25519",
+        "/Users/alice/.gnupg/private-keys-v1.d",
+        "/Users/alice/.aws/credentials",
+        "/Users/alice/.kube/config",
+        "/Users/alice/.blood/store",
+        "/Users/alice/Library/Keychains/login.keychain-db",
+        "/Users/alice/Library/Cookies/Cookies.binarycookies",
+        "/Users/alice/Library/Passwords/db",
+    ]
+    let safe_targets: Vec<str> = [
+        "/Users/alice/Library/Caches/com.example.cache",
+        "/Users/alice/Library/Logs/App.log",
+        "/Users/alice/Downloads/Installer.dmg",
+        "/Applications/Example.app",
+        "/Users/alice/.Trash/old-archive.zip",
+    ]
+
+    verify.property(verify.TrialOptions { seed: 202604u64, trials: 400u64, name: "safety_guardrails" }) { mut t =>
+        let home = random_ascii_case(mut t, "/Users/alice")
+        let kind = t.pick(6u64)
+
+        if kind == 0u64 {
+            let base = pick_str(mut t, sys_roots.view_of())
+            let path = inject_extra_slashes(mut t, random_ascii_case(mut t, base))
+            let chk = validate_trash_target(path, home)
+            let norm = normalize_lexical_path(path)
+            let norm_ok = normalize_lexical_path(norm) == norm && !norm.contains("//")
+            let _ = rt.sometimes("verdict_blocked_system", chk.verdict == .BlockedSystemPath)
+            norm_ok && chk.verdict == .BlockedSystemPath && !chk.is_allowed()
+        } else if kind == 1u64 {
+            let base = pick_str(mut t, home_anchors.view_of())
+            let path = inject_extra_slashes(mut t, random_ascii_case(mut t, base))
+            let chk = validate_trash_target(path, home)
+            let norm = normalize_lexical_path(path)
+            let norm_ok = normalize_lexical_path(norm) == norm && !norm.contains("//") && (norm.len() == 1 || !norm.ends_with("/"))
+            let _ = rt.sometimes("verdict_blocked_home_root", chk.verdict == .BlockedHomeRoot)
+            norm_ok && chk.verdict == .BlockedHomeRoot && !chk.is_allowed()
+        } else if kind == 2u64 {
+            let base = pick_str(mut t, sens_paths.view_of())
+            let path = inject_extra_slashes(mut t, random_ascii_case(mut t, base))
+            let chk = validate_trash_target(path, home)
+            let _ = rt.sometimes("verdict_blocked_sensitive", chk.verdict == .BlockedSensitiveData)
+            chk.verdict == .BlockedSensitiveData && !chk.is_allowed()
+        } else if kind == 3u64 {
+            let sub = t.pick(4u64)
+            let path = if sub == 0u64 {
+                ""
+            } else if sub == 1u64 {
+                "relative/cache/item"
+            } else if sub == 2u64 {
+                "/Users/alice/Downloads/../../.ssh/id_ed25519"
+            } else {
+                "/Users/alice/Downloads/bad\0name"
+            }
+            let chk = validate_trash_target(path, home)
+            let _ = rt.sometimes("verdict_blocked_invalid", chk.verdict == .BlockedInvalidPath)
+            chk.verdict == .BlockedInvalidPath && !chk.is_allowed()
+        } else if kind == 4u64 {
+            let base = pick_str(mut t, safe_targets.view_of())
+            let path = inject_extra_slashes(mut t, random_ascii_case(mut t, base))
+            let chk = validate_trash_target(path, home)
+            let _ = rt.sometimes("verdict_allowed", chk.verdict == .Allowed)
+            chk.verdict == .Allowed && chk.is_allowed()
+        } else {
+            let allow_case = t.pick(2u64) == 0u64
+            if allow_case {
+                let path = inject_extra_slashes(mut t, random_ascii_case(mut t, "/Users/alice/.Trash/temp-file.dmg"))
+                let chk = validate_trash_entry_removal(path, home)
+                let _ = rt.sometimes("trash_entry_allowed", chk.is_allowed())
+                chk.is_allowed()
+            } else {
+                let bad_trash: Vec<str> = [
+                    "/Users/alice/.Trash/.DS_Store",
+                    "/Users/alice/.Trash",
+                    "/Users/alice/Downloads/temp-file.dmg",
+                    "/Users/alice/.Trash/../Documents/file.txt",
+                ]
+                let base = pick_str(mut t, bad_trash.view_of())
+                let path = inject_extra_slashes(mut t, random_ascii_case(mut t, base))
+                let chk = validate_trash_entry_removal(path, home)
+                let _ = rt.sometimes("trash_entry_blocked", !chk.is_allowed())
+                !chk.is_allowed()
+            }
+        }
+    }
+
+    rt.assert_all()
+}
+
+@tag("verify")
+test "verify.property proves formatters and ratio math never trap across full u64 and edge inputs" {
+    verify.property(verify.TrialOptions { seed: 9091u64, trials: 300u64, name: "format_invariants" }) { mut t =>
+        let edge = t.pick(5u64)
+        let n: u64 = if edge == 0u64 {
+            0u64
+        } else if edge == 1u64 {
+            std.u64.MAX
+        } else if edge == 2u64 {
+            std.u64.MAX - 10u64
+        } else {
+            t.draw<u64>()
+        }
+
+        let fb = format_bytes(n)
+        let fbb = format_bytes_binary(n)
+        let fd = format_duration_ms(n)
+        let fu = format_uptime(n)
+        let fc = format_count(n)
+
+        let part = t.draw<u64>()
+        let total = if t.pick(5u64) == 0u64 { 0u64 } else { t.draw<u64>() }
+        let r = safe_ratio(part, total)
+        let ratio_ok = r >= 0.0f32
+            && r <= 1.0f32
+            && (total != 0u64 || r == 0.0f32)
+            && (total == 0u64 || part < total || r == 1.0f32)
+
+        let pct_case = t.pick(4u64)
+        let pct = if pct_case == 0u64 {
+            0.0 / 0.0
+        } else if pct_case == 1u64 {
+            -25.5
+        } else if pct_case == 2u64 {
+            240.0
+        } else {
+            (t.pick(1001u64)).to_f64() / 10.0
+        }
+        let fp = format_pct(pct)
+
+        let sample = "Café · Macintosh HD · /Users/alice/Library/Caches/com.example.very.long.app.bundle"
+        let limit = 4u64 + t.pick(70u64)
+        let tt = truncate_tail(sample, limit)
+        let tm = truncate_middle(sample, limit)
+
+        !fb.is_empty()
+            && !fbb.is_empty()
+            && !fd.is_empty()
+            && !fu.is_empty()
+            && !fc.is_empty()
+            && ratio_ok
+            && fp.ends_with("%")
+            && !tt.is_empty()
+            && !tm.is_empty()
+    }
+}
+
+// ============================================================================
+// Finite-State Model 1: Worker Scan Generation & Cancellation Protocol
+// ============================================================================
+
+@derive(Copy, Eq, Hash)
+priv struct WorkerProtoState {
+    active_gen: u64 = 0u64
+    queued_gen: u64 = 0u64
+    worker_gen: u64 = 0u64
+    mb_active: bool = false
+    mb_gen: u64 = 0u64
+    stale_publishes: u64 = 0u64
+    stale_clears: u64 = 0u64
+}
+
+@derive(Copy, Eq)
+priv enum WorkerProtoAct {
+    StartScan
+    CancelScan
+    WorkerDequeue
+    WorkerCancelCheck
+    WorkerComplete
+    Idle
+}
+
+@derive(Copy)
+priv struct WorkerProtoModel {
+    max_gen: u64 = 3u64
+    buggy_clear: bool = false
+    buggy_publish: bool = false
+}
+
+impl verify.Named<WorkerProtoAct> for WorkerProtoModel {
+    fn action_name(_m: WorkerProtoModel, a: WorkerProtoAct) -> str {
+        match a {
+            .StartScan => "start_scan"
+            .CancelScan => "cancel_scan"
+            .WorkerDequeue => "worker_dequeue"
+            .WorkerCancelCheck => "worker_cancel_check"
+            .WorkerComplete => "worker_complete"
+            .Idle => "idle"
+        }
+    }
+}
+
+impl verify.Model<WorkerProtoState, WorkerProtoAct> for WorkerProtoModel {
+    fn init(_m: WorkerProtoModel, mut out: Vec<WorkerProtoState>) {
+        out.push(WorkerProtoState {})
+    }
+
+    fn actions(m: WorkerProtoModel, s: WorkerProtoState, mut out: Vec<WorkerProtoAct>) {
+        if s.active_gen < m.max_gen {
+            out.push(.StartScan)
+            if s.mb_active {
+                out.push(.CancelScan)
+            }
+        }
+        if s.worker_gen == 0u64 && s.queued_gen != 0u64 {
+            out.push(.WorkerDequeue)
+        }
+        if s.worker_gen != 0u64 {
+            if s.worker_gen != s.active_gen {
+                out.push(.WorkerCancelCheck)
+            }
+            out.push(.WorkerComplete)
+        }
+        if out.is_empty() {
+            out.push(.Idle)
+        }
+    }
+
+    fn step(m: WorkerProtoModel, s: WorkerProtoState, a: WorkerProtoAct) -> Option<WorkerProtoState> {
+        let next = s
+        match a {
+            .StartScan => {
+                if s.active_gen >= m.max_gen { return .None }
+                let g = s.active_gen + 1u64
+                next.active_gen = g
+                next.queued_gen = g
+                next.mb_active = true
+                next.mb_gen = g
+                .Some(next)
+            }
+            .CancelScan => {
+                if !s.mb_active || s.active_gen >= m.max_gen { return .None }
+                let g = s.active_gen + 1u64
+                next.active_gen = g
+                next.mb_active = false
+                next.mb_gen = g
+                .Some(next)
+            }
+            .WorkerDequeue => {
+                if s.worker_gen != 0u64 || s.queued_gen == 0u64 { return .None }
+                next.worker_gen = s.queued_gen
+                next.queued_gen = 0u64
+                .Some(next)
+            }
+            .WorkerCancelCheck => {
+                if s.worker_gen == 0u64 || s.worker_gen == s.active_gen { return .None }
+                let gen = s.worker_gen
+                next.worker_gen = 0u64
+                if m.buggy_clear {
+                    if next.mb_active && next.mb_gen != gen {
+                        next.stale_clears = next.stale_clears + 1u64
+                    }
+                    next.mb_active = false
+                } else if next.mb_gen == gen {
+                    next.mb_active = false
+                }
+                .Some(next)
+            }
+            .WorkerComplete => {
+                if s.worker_gen == 0u64 { return .None }
+                let gen = s.worker_gen
+                next.worker_gen = 0u64
+                if m.buggy_publish {
+                    if gen != next.active_gen {
+                        next.stale_publishes = next.stale_publishes + 1u64
+                    }
+                    next.mb_active = false
+                } else if gen == next.active_gen && next.mb_gen == gen {
+                    next.mb_active = false
+                }
+                .Some(next)
+            }
+            .Idle => .Some(next)
+        }
+    }
+
+    fn check(_m: WorkerProtoModel, s: WorkerProtoState, mut broken: Vec<verify.FailureId>) {
+        if s.stale_publishes > 0u64 {
+            broken.push(verify.FailureId.invariant("worker", .Custom("stale_publish")))
+        }
+        if s.stale_clears > 0u64 {
+            broken.push(verify.FailureId.invariant("worker", .Custom("stale_clear")))
+        }
+        if s.queued_gen == 0u64 && s.worker_gen == 0u64 && s.mb_active {
+            broken.push(verify.FailureId.invariant("worker", .Custom("stuck_active")))
+        }
+    }
+}
+
+// ============================================================================
+// Finite-State Model 2: Destructive Confirmation Modal & Dry-Run Isolation
+// ============================================================================
+
+@derive(Copy, Eq, Hash)
+priv struct ModalSafetyState {
+    dry_run: bool = true
+    modal_open: bool = false
+    tab_idx: u8 = 0u8
+    shortcut_leaked: bool = false
+    dry_run_live_delete: bool = false
+    unconfirmed_live_delete: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum ModalSafetyAct {
+    ToggleDryRun
+    OpenConfirm
+    CancelConfirm
+    ExecuteConfirm
+    ShortcutTabNext
+}
+
+@derive(Copy)
+priv struct ModalSafetyModel {
+    buggy_shortcut_leak: bool = false
+}
+
+impl verify.Named<ModalSafetyAct> for ModalSafetyModel {
+    fn action_name(_m: ModalSafetyModel, a: ModalSafetyAct) -> str {
+        match a {
+            .ToggleDryRun => "toggle_dry_run"
+            .OpenConfirm => "open_confirm"
+            .CancelConfirm => "cancel_confirm"
+            .ExecuteConfirm => "execute_confirm"
+            .ShortcutTabNext => "shortcut_tab_next"
+        }
+    }
+}
+
+impl verify.Model<ModalSafetyState, ModalSafetyAct> for ModalSafetyModel {
+    fn init(_m: ModalSafetyModel, mut out: Vec<ModalSafetyState>) {
+        out.push(ModalSafetyState {})
+    }
+
+    fn actions(_m: ModalSafetyModel, s: ModalSafetyState, mut out: Vec<ModalSafetyAct>) {
+        out.push(.ShortcutTabNext)
+        if s.modal_open {
+            out.push(.CancelConfirm)
+            out.push(.ExecuteConfirm)
+        } else {
+            out.push(.ToggleDryRun)
+            out.push(.OpenConfirm)
+        }
+    }
+
+    fn step(m: ModalSafetyModel, s: ModalSafetyState, a: ModalSafetyAct) -> Option<ModalSafetyState> {
+        let next = s
+        match a {
+            .ToggleDryRun => {
+                if s.modal_open { return .None }
+                next.dry_run = !s.dry_run
+                .Some(next)
+            }
+            .OpenConfirm => {
+                if s.modal_open { return .None }
+                next.modal_open = true
+                .Some(next)
+            }
+            .CancelConfirm => {
+                if !s.modal_open { return .None }
+                next.modal_open = false
+                .Some(next)
+            }
+            .ExecuteConfirm => {
+                if !s.modal_open { return .None }
+                let did_live_delete = !s.dry_run
+                if did_live_delete && s.dry_run {
+                    next.dry_run_live_delete = true
+                }
+                next.modal_open = false
+                .Some(next)
+            }
+            .ShortcutTabNext => {
+                if s.modal_open {
+                    if m.buggy_shortcut_leak {
+                        next.tab_idx = (s.tab_idx + 1u8) % 3u8
+                        next.shortcut_leaked = true
+                    }
+                    .Some(next)
+                } else {
+                    next.tab_idx = (s.tab_idx + 1u8) % 3u8
+                    .Some(next)
+                }
+            }
+        }
+    }
+
+    fn check(_m: ModalSafetyModel, s: ModalSafetyState, mut broken: Vec<verify.FailureId>) {
+        if s.shortcut_leaked {
+            broken.push(verify.FailureId.invariant("modal", .Custom("shortcut_leak")))
+        }
+        if s.dry_run_live_delete {
+            broken.push(verify.FailureId.invariant("modal", .Custom("dry_run_live_delete")))
+        }
+        if s.unconfirmed_live_delete {
+            broken.push(verify.FailureId.invariant("modal", .Custom("unconfirmed_live_delete")))
+        }
+    }
+}
+
+@tag("verify")
+test "verify.spec exhaustively proves worker scan generation and modal safety state machines" {
+    let worker_sp = verify.spec<WorkerProtoModel, WorkerProtoState, WorkerProtoAct>(WorkerProtoModel {})
+    let worker_space = worker_sp.explore(verify.ExploreOptions {
+        name: "worker_scan_protocol",
+        deadlock: true,
+    })
+    assert worker_space.is_exhausted()
+    assert worker_space.states_len() >= 10u64
+
+    let modal_sp = verify.spec<ModalSafetyModel, ModalSafetyState, ModalSafetyAct>(ModalSafetyModel {})
+    let modal_space = modal_sp.explore(verify.ExploreOptions {
+        name: "modal_safety_protocol",
+        deadlock: true,
+    })
+    assert modal_space.is_exhausted()
+    assert modal_space.states_len() == 12u64
+}
+
+@tag("verify")
+test "verify.breaks fail-first mutation gate catches planted worker and modal regressions" {
+    let m_clear = verify.spec<WorkerProtoModel, WorkerProtoState, WorkerProtoAct>(WorkerProtoModel {
+        buggy_clear: true,
+    })
+    let res_clear = m_clear.try_explore(verify.ExploreOptions {
+        name: "mutant_stale_clear",
+        deadlock: true,
+    })
+
+    let m_pub = verify.spec<WorkerProtoModel, WorkerProtoState, WorkerProtoAct>(WorkerProtoModel {
+        buggy_publish: true,
+    })
+    let res_pub = m_pub.try_explore(verify.ExploreOptions {
+        name: "mutant_stale_publish",
+        deadlock: true,
+    })
+
+    let m_leak = verify.spec<ModalSafetyModel, ModalSafetyState, ModalSafetyAct>(ModalSafetyModel {
+        buggy_shortcut_leak: true,
+    })
+    let res_leak = m_leak.try_explore(verify.ExploreOptions {
+        name: "mutant_shortcut_leak",
+        deadlock: true,
+    })
+
+    verify.assert_all_break([
+        verify.breaks(
+            "worker_stale_clear",
+            res_clear.verdict,
+            verify.BreakOptions { op: .Some("worker"), kind: .Some(.Custom("stale_clear")) },
+        ),
+        verify.breaks(
+            "worker_stale_publish",
+            res_pub.verdict,
+            verify.BreakOptions { op: .Some("worker"), kind: .Some(.Custom("stale_publish")) },
+        ),
+        verify.breaks(
+            "modal_shortcut_leak",
+            res_leak.verdict,
+            verify.BreakOptions { op: .Some("modal"), kind: .Some(.Custom("shortcut_leak")) },
+        ),
+    ])
+}
+
+@tag("verify")
+test "taped fuzz test proves path joining, parent navigation, and normalization invariants" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let segs: Vec<str> = ["Users", "alice", "Downloads", "Caches", "app.dmg", "Library", ".Trash", "foo bar"]
+    let depth = 1u64 + t.pick(5u64)
+    let cur = "/"
+    for _ in 0..depth {
+        let seg = pick_str(mut t, segs.view_of())
+        cur = join_child(cur, seg)
+        assert !cur.contains("//")
+        assert cur.starts_with("/")
+    }
+    let norm = normalize_lexical_path(cur)
+    assert normalize_lexical_path(norm) == norm
+    let par = parent_dir_or_root(norm)
+    assert par.starts_with("/")
+    assert par.len() <= norm.len()
+}

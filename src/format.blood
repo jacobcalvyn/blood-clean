@@ -41,12 +41,13 @@ pub fn format_bytes_binary(bytes: u64) -> str {
     }
 }
 
-/// Formats elapsed scan durations into compact human-readable ms or seconds.
+/// Formats elapsed scan durations into compact human-readable ms or seconds (overflow-safe for all u64).
 pub fn format_duration_ms(ms: u64) -> str {
     if ms < 1_000 {
         "$ms ms"
     } else {
-        let tenths = (ms + 50) / 100
+        let round: u64 = if (ms % 100) >= 50 { 1 } else { 0 }
+        let tenths = (ms / 100).saturating_add(round)
         let whole = tenths / 10
         let frac = tenths % 10
         "$whole.$frac s"
@@ -69,9 +70,9 @@ priv fn format_scaled(value: u64, unit: u64, suffix: str) -> str {
     }
 }
 
-/// Formats a 0.0..=100.0 percentage with one decimal digit.
+/// Formats a 0.0..=100.0 percentage with one decimal digit (guards NaN and out-of-range floats).
 pub fn format_pct(pct: f64) -> str {
-    let clamped = if pct < 0.0 { 0.0 } else if pct > 100.0 { 100.0 } else { pct }
+    let clamped = if !(pct >= 0.0) { 0.0 } else if pct > 100.0 { 100.0 } else { pct }
     let scaled = (clamped * 10.0 + 0.5).to_u64()
     let whole = scaled / 10
     let tenths = scaled % 10

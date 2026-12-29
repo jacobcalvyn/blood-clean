@@ -63,7 +63,7 @@ pub fn draw_clutter(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             return
         }
 
-        let body_bg = v.style(ui.Style { bg: .Some(p.panel) })
+        let body_bg = st_scroll_bg(mut v, p.panel)
         v.scroll("clut_scroll", ui.Box { w: .Fill, h: .Fill, style: body_bg }) { mut v =>
             v.col("clut_body", ui.Box { w: .Fill, gap: 0.0f32, pad: ui.Insets.xy(SP_6, SP_3) }) { mut v =>
                 match s.clutter_tab {
@@ -112,38 +112,42 @@ priv fn draw_duplicates_list(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         return
     }
 
+    let gh_h_st = st_heading(mut v, p, FS_BASE)
+    let gh_hash_st = st_mono(mut v, FS_XS, p.ink_muted)
+    let gh_w_st = st_mono_right(mut v, FS_SM, p.accent)
+    let cp_row_st = st_table_row(mut v, p, false)
+    let cp_path_st = st_mono(mut v, FS_SM, p.ink_secondary)
+    let rule_sub_st = v.style(ui.Style { bg: .Some(p.hairline_subtle) })
+
     for gi in 0..s.clutter.duplicate_groups.len() {
         let grp = s.clutter.duplicate_groups[gi]
-        v.col("dg_$gi", ui.Box { w: .Fill, gap: 2.0f32, pad: ui.Insets { top: SP_2, bottom: SP_3 } }) { mut v =>
+        v.col_ix(gi, ui.Box { w: .Fill, gap: 2.0f32, pad: ui.Insets { top: SP_2, bottom: SP_3 } }) { mut v =>
             v.row("gh", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, pad: ui.Insets.xy(SP_1, SP_2) }) { mut v =>
                 v.row("gl", ui.Box { w: .Hug, gap: SP_3, align: .Center }) { mut v =>
-                    let h = st_heading(mut v, p, FS_BASE)
-                    let hash = st_mono(mut v, FS_XS, p.ink_muted)
-                    v.text_box("n", "${grp.copies.len()} identical copies · ${format_bytes(grp.file_size)} each", .Hug, .Hug, h)
-                    v.text_box("hb", "Verified match", .Hug, .Hug, hash)
+                    v.text_box("n", "${grp.copies.len()} identical copies · ${format_bytes(grp.file_size)} each", .Hug, .Hug, gh_h_st)
+                    v.text_box("hb", "Verified match", .Hug, .Hug, gh_hash_st)
                 }
-                let w = st_mono_right(mut v, FS_SM, p.accent)
-                v.text_box("w", "${format_bytes(grp.wasted_bytes)} wasted", .Hug, .Hug, w)
+                v.text_box("w", "${format_bytes(grp.wasted_bytes)} wasted", .Hug, .Hug, gh_w_st)
             }
             draw_h_rule(mut v, "gh_r", p)
 
             for ci in 0..grp.copies.len() {
                 let cp = grp.copies[ci]
-                let r_st = st_table_row(mut v, p, false)
-                v.row("cp_$ci", ui.Box { w: .Fill, gap: SP_2, align: .Center, pad: ui.Insets.xy(SP_2, SP_2), style: r_st }) { mut v =>
-                    let cs: ui.kit.CheckState = if cp.selected { .Checked } else { .Unchecked }
-                    draw_checkbox(mut v, "chk", p, cs, Msg.ToggleDuplicateCopy { group_idx: gi, copy_idx: ci })
-                    draw_macos_file_icon(mut v, "ic", cp.path, 20.0f32)
-                    if cp.is_original {
-                        draw_inline_tag(mut v, "orig", p, "Original", p.ok)
-                    } else {
-                        draw_inline_tag(mut v, "dup", p, "Copy", p.ink_secondary)
+                v.col_ix(ci, ui.Box { w: .Fill, gap: 0.0f32 }) { mut v =>
+                    v.row("r", ui.Box { w: .Fill, gap: SP_2, align: .Center, pad: ui.Insets.xy(SP_2, SP_2), style: cp_row_st }) { mut v =>
+                        let cs: ui.kit.CheckState = if cp.selected { .Checked } else { .Unchecked }
+                        draw_checkbox(mut v, "chk", p, cs, Msg.ToggleDuplicateCopy { group_idx: gi, copy_idx: ci })
+                        draw_macos_file_icon(mut v, "ic", cp.path, 20.0f32)
+                        if cp.is_original {
+                            draw_inline_tag(mut v, "orig", p, "Original", p.ok)
+                        } else {
+                            draw_inline_tag(mut v, "dup", p, "Copy", p.ink_secondary)
+                        }
+                        v.text_box("p", truncate_middle(shorten_home(cp.path, s.home), 70), .Fill, .Hug, cp_path_st)
+                        draw_button(mut v, "rev", p, "Reveal", .Ghost, .Neutral, Msg.RevealDuplicateCopy { group_idx: gi, copy_idx: ci })
                     }
-                    let p_st = st_mono(mut v, FS_SM, p.ink_secondary)
-                    v.text_box("p", truncate_middle(shorten_home(cp.path, s.home), 70), .Fill, .Hug, p_st)
-                    draw_button(mut v, "rev", p, "Reveal", .Ghost, .Neutral, Msg.RevealDuplicateCopy { group_idx: gi, copy_idx: ci })
+                    v.rect("sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0f32 }, style: rule_sub_st })
                 }
-                draw_h_rule_subtle(mut v, "cpr_$ci", p)
             }
         }
     }
@@ -176,30 +180,33 @@ priv fn draw_large_files_table(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     }
     draw_h_rule(mut v, "lf_hr", p)
 
+    let lf_row_st = st_table_row(mut v, p, false)
+    let lf_n_st = st_heading(mut v, p, FS_BASE)
+    let lf_p_st = st_muted(mut v, p, FS_XS)
+    let lf_meta_st = st_muted(mut v, p, FS_SM)
+    let lf_sz_st = st_mono_right(mut v, FS_SM, p.ink_primary)
+    let lf_rule_st = v.style(ui.Style { bg: .Some(p.hairline_subtle) })
+
     for fi in 0..s.clutter.large_files.len() {
         let f = s.clutter.large_files[fi]
-        let r_st = st_table_row(mut v, p, false)
-        v.row("lf_$fi", ui.Box { w: .Fill, gap: SP_2, align: .Center, pad: ui.Insets.xy(SP_2, SP_2), style: r_st }) { mut v =>
-            let cs: ui.kit.CheckState = if f.selected { .Checked } else { .Unchecked }
-            draw_checkbox(mut v, "chk", p, cs, Msg.ToggleLargeFile { idx: fi })
-            draw_macos_file_icon(mut v, "ic", f.path, 20.0f32)
-            v.col("info", ui.Box { w: .Fill, gap: 2.0f32 }) { mut v =>
-                let n = st_heading(mut v, p, FS_BASE)
-                let pp = st_muted(mut v, p, FS_XS)
-                v.text("n", f.name, n)
-                v.text("p", truncate_middle(shorten_home(f.path, s.home), 56), pp)
+        v.col_ix(fi, ui.Box { w: .Fill, gap: 0.0f32 }) { mut v =>
+            v.row("r", ui.Box { w: .Fill, gap: SP_2, align: .Center, pad: ui.Insets.xy(SP_2, SP_2), style: lf_row_st }) { mut v =>
+                let cs: ui.kit.CheckState = if f.selected { .Checked } else { .Unchecked }
+                draw_checkbox(mut v, "chk", p, cs, Msg.ToggleLargeFile { idx: fi })
+                draw_macos_file_icon(mut v, "ic", f.path, 20.0f32)
+                v.col("info", ui.Box { w: .Fill, gap: 2.0f32 }) { mut v =>
+                    v.text("n", f.name, lf_n_st)
+                    v.text("p", truncate_middle(shorten_home(f.path, s.home), 56), lf_p_st)
+                }
+                v.text_box("tp", f.kind_tag, .Fixed { pt: 80.0f32 }, .Hug, lf_meta_st)
+                v.text_box("ag", f.age_label, .Fixed { pt: 96.0f32 }, .Hug, lf_meta_st)
+                v.row("rev_slot", ui.Box { w: .Fixed { pt: 64.0f32 }, justify: .End, align: .Center }) { mut v =>
+                    draw_button(mut v, "rev", p, "Reveal", .Ghost, .Neutral, Msg.RevealLargeFile { idx: fi })
+                }
+                v.text_box("sz", format_bytes(f.size_bytes), .Fixed { pt: 80.0f32 }, .Hug, lf_sz_st)
             }
-            let tp = st_muted(mut v, p, FS_SM)
-            let ag = st_muted(mut v, p, FS_SM)
-            v.text_box("tp", f.kind_tag, .Fixed { pt: 80.0f32 }, .Hug, tp)
-            v.text_box("ag", f.age_label, .Fixed { pt: 96.0f32 }, .Hug, ag)
-            v.row("rev_slot", ui.Box { w: .Fixed { pt: 64.0f32 }, justify: .End, align: .Center }) { mut v =>
-                draw_button(mut v, "rev", p, "Reveal", .Ghost, .Neutral, Msg.RevealLargeFile { idx: fi })
-            }
-            let sz = st_mono_right(mut v, FS_SM, p.ink_primary)
-            v.text_box("sz", format_bytes(f.size_bytes), .Fixed { pt: 80.0f32 }, .Hug, sz)
+            v.rect("sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0f32 }, style: lf_rule_st })
         }
-        draw_h_rule_subtle(mut v, "lfr_$fi", p)
     }
 }
 
@@ -229,23 +236,27 @@ priv fn draw_installers_table(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     }
     draw_h_rule(mut v, "in_hr", p)
 
+    let in_row_st = st_table_row(mut v, p, false)
+    let in_n_st = st_heading(mut v, p, FS_BASE)
+    let in_ag_st = st_muted(mut v, p, FS_SM)
+    let in_sz_st = st_mono_right(mut v, FS_SM, p.ink_primary)
+    let in_rule_st = v.style(ui.Style { bg: .Some(p.hairline_subtle) })
+
     for ii in 0..s.clutter.installers.len() {
         let f = s.clutter.installers[ii]
-        let r_st = st_table_row(mut v, p, false)
-        v.row("in_$ii", ui.Box { w: .Fill, gap: SP_2, align: .Center, pad: ui.Insets.xy(SP_2, SP_2), style: r_st }) { mut v =>
-            let cs: ui.kit.CheckState = if f.selected { .Checked } else { .Unchecked }
-            draw_checkbox(mut v, "chk", p, cs, Msg.ToggleInstaller { idx: ii })
-            draw_macos_file_icon(mut v, "ic", f.path, 20.0f32)
-            let n = st_heading(mut v, p, FS_BASE)
-            let ag = st_muted(mut v, p, FS_SM)
-            v.text_box("n", f.name, .Fill, .Hug, n)
-            v.text_box("ag", f.age_label, .Fixed { pt: 104.0f32 }, .Hug, ag)
-            v.row("rev_slot", ui.Box { w: .Fixed { pt: 64.0f32 }, justify: .End, align: .Center }) { mut v =>
-                draw_button(mut v, "rev", p, "Reveal", .Ghost, .Neutral, Msg.RevealInstaller { idx: ii })
+        v.col_ix(ii, ui.Box { w: .Fill, gap: 0.0f32 }) { mut v =>
+            v.row("r", ui.Box { w: .Fill, gap: SP_2, align: .Center, pad: ui.Insets.xy(SP_2, SP_2), style: in_row_st }) { mut v =>
+                let cs: ui.kit.CheckState = if f.selected { .Checked } else { .Unchecked }
+                draw_checkbox(mut v, "chk", p, cs, Msg.ToggleInstaller { idx: ii })
+                draw_macos_file_icon(mut v, "ic", f.path, 20.0f32)
+                v.text_box("n", f.name, .Fill, .Hug, in_n_st)
+                v.text_box("ag", f.age_label, .Fixed { pt: 104.0f32 }, .Hug, in_ag_st)
+                v.row("rev_slot", ui.Box { w: .Fixed { pt: 64.0f32 }, justify: .End, align: .Center }) { mut v =>
+                    draw_button(mut v, "rev", p, "Reveal", .Ghost, .Neutral, Msg.RevealInstaller { idx: ii })
+                }
+                v.text_box("sz", format_bytes(f.size_bytes), .Fixed { pt: 80.0f32 }, .Hug, in_sz_st)
             }
-            let sz = st_mono_right(mut v, FS_SM, p.ink_primary)
-            v.text_box("sz", format_bytes(f.size_bytes), .Fixed { pt: 80.0f32 }, .Hug, sz)
+            v.rect("sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0f32 }, style: in_rule_st })
         }
-        draw_h_rule_subtle(mut v, "inr_$ii", p)
     }
 }

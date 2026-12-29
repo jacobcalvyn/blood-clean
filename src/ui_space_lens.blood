@@ -21,6 +21,9 @@ pub fn draw_space_lens(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     v.text_box("sub", path_line, .Hug, .Hug, sub)
                 }
                 v.row("acts", ui.Box { w: .Hug, gap: SP_2, align: .Center }) { mut v =>
+                    if !s.is_scanning {
+                        draw_button(mut v, "pick", p, "Choose Folder…", .Secondary, .Neutral, Msg.ChooseSpaceFolder)
+                    }
                     if s.has_space_scan && s.space.root_path != "/" {
                         draw_button(mut v, "up", p, "Parent Folder", .Secondary, .Neutral, Msg.SpaceGoUp)
                     }
@@ -167,29 +170,32 @@ pub fn draw_space_lens(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
                 draw_h_rule(mut v, "sun_rule", p)
 
-                v.scroll("leg_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                let leg_scroll_st = st_scroll(mut v)
+                v.scroll("leg_scroll", ui.Box { w: .Fill, h: .Fill, style: leg_scroll_st }) { mut v =>
                     v.col("leg_rows", ui.Box { w: .Fill, gap: SP_1 }) { mut v =>
                         v.row("leg_hdr", ui.Box { w: .Fill, pad: ui.Insets.xy(SP_2, SP_1) }) { mut v =>
                             let ch = st_col_header(mut v, p)
                             v.text("lh", "Largest folders", ch)
                         }
+                        let leg_row_sel = st_table_row(mut v, p, true)
+                        let leg_row_plain = st_table_row(mut v, p, false)
+                        let leg_n_st = st_heading(mut v, p, FS_SM)
+                        let leg_p_st = st_mono_right(mut v, FS_XS, p.ink_muted)
+                        let leg_sz_st = st_mono_right(mut v, FS_SM, p.ink_primary)
                         for i in 0..named_n {
                             let ent = s.space.entries[i]
                             let is_sel = match s.selected_space_idx {
                                 .Some(si) => si == i
                                 .None => false
                             }
-                            let r_st = st_table_row(mut v, p, is_sel)
-                            v.row("leg_$i", ui.Box { w: .Fill, gap: SP_2, align: .Center, pad: ui.Insets.xy(SP_2, SP_2), style: r_st }) { mut v =>
+                            let r_st = if is_sel { leg_row_sel } else { leg_row_plain }
+                            v.row_ix(i, ui.Box { w: .Fill, gap: SP_2, align: .Center, pad: ui.Insets.xy(SP_2, SP_2), style: r_st }) { mut v =>
                                 v.on_click(Msg.SelectSpaceEntry { idx: i })
                                 let sw = v.style(ui.Style { bg: .Some(chart_color(p, i.to_u32())), radius: 2.0f32, corners: .Rounded })
                                 v.rect("sw", ui.Box { w: .Fixed { pt: SP_2 }, h: .Fixed { pt: SP_2 }, style: sw })
-                                let n_st = st_heading(mut v, p, FS_SM)
-                                let p_st = st_mono_right(mut v, FS_XS, p.ink_muted)
-                                let sz_st = st_mono_right(mut v, FS_SM, p.ink_primary)
-                                v.text_box("n", truncate_middle(ent.name, 18), .Fill, .Hug, n_st)
-                                v.text_box("p", format_pct(ent.share_pct), .Fixed { pt: 44.0f32 }, .Hug, p_st)
-                                v.text_box("sz", format_bytes(ent.size_bytes), .Fixed { pt: 64.0f32 }, .Hug, sz_st)
+                                v.text_box("n", truncate_middle(ent.name, 18), .Fill, .Hug, leg_n_st)
+                                v.text_box("p", format_pct(ent.share_pct), .Fixed { pt: 44.0f32 }, .Hug, leg_p_st)
+                                v.text_box("sz", format_bytes(ent.size_bytes), .Fixed { pt: 64.0f32 }, .Hug, leg_sz_st)
                             }
                         }
                         if has_other && other_bytes > 0 {
@@ -230,8 +236,15 @@ pub fn draw_space_lens(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 } else {
                     100.0
                 }
-                v.scroll("sl_rows_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                let sl_scroll_st = st_scroll(mut v)
+                v.scroll("sl_rows_scroll", ui.Box { w: .Fill, h: .Fill, style: sl_scroll_st }) { mut v =>
                     v.col("sl_rows", ui.Box { w: .Fill, gap: 0.0f32, pad: ui.Insets.xy(SP_4, SP_1) }) { mut v =>
+                        let row_sel_st = st_table_row(mut v, p, true)
+                        let row_plain_st = st_table_row(mut v, p, false)
+                        let name_st = st_heading(mut v, p, FS_BASE)
+                        let meta_st = st_muted(mut v, p, FS_XS)
+                        let sz_st = st_mono_right(mut v, FS_SM, p.ink_primary)
+                        let rule_st = v.style(ui.Style { bg: .Some(p.hairline_subtle) })
                         for ei in 0..s.space.entries.len() {
                             let ent = s.space.entries[ei]
                             let is_sel = match s.selected_space_idx {
@@ -239,35 +252,34 @@ pub fn draw_space_lens(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                                 .None => false
                             }
                             let acc = chart_color(p, ei.to_u32())
-                            let r_st = st_table_row(mut v, p, is_sel)
-                            v.row("se_$ei", ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_2, SP_2), style: r_st }) { mut v =>
-                                v.on_click(Msg.SelectSpaceEntry { idx: ei })
-                                draw_macos_file_icon(mut v, "ic", ent.path, 20.0f32)
-                                v.col("info", ui.Box { w: .Fill, gap: 2.0f32 }) { mut v =>
-                                    let n = st_heading(mut v, p, FS_BASE)
-                                    let m = st_muted(mut v, p, FS_XS)
-                                    v.text("n", truncate_tail(ent.name, 34), n)
-                                    let meta_line = if ent.truncated {
-                                        "${format_item_count(ent.file_count)} · ${format_pct(ent.share_pct)} · Partial"
-                                    } else {
-                                        "${format_item_count(ent.file_count)} · ${format_pct(ent.share_pct)}"
+                            let r_st = if is_sel { row_sel_st } else { row_plain_st }
+                            v.col_ix(ei, ui.Box { w: .Fill, gap: 0.0f32 }) { mut v =>
+                                v.row("r", ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_2, SP_2), style: r_st }) { mut v =>
+                                    v.on_click(Msg.SelectSpaceEntry { idx: ei })
+                                    draw_macos_file_icon(mut v, "ic", ent.path, 20.0f32)
+                                    v.col("info", ui.Box { w: .Fill, gap: 2.0f32 }) { mut v =>
+                                        v.text("n", truncate_tail(ent.name, 34), name_st)
+                                        let meta_line = if ent.truncated {
+                                            "${format_item_count(ent.file_count)} · ${format_pct(ent.share_pct)} · Partial"
+                                        } else {
+                                            "${format_item_count(ent.file_count)} · ${format_pct(ent.share_pct)}"
+                                        }
+                                        v.text("m", meta_line, meta_st)
                                     }
-                                    v.text("m", meta_line, m)
-                                }
-                                let rel_bar = (ent.share_pct / max_share).to_f32()
-                                draw_slim_bar(mut v, "bar", p, rel_bar, 80.0f32, acc)
-                                let sz = st_mono_right(mut v, FS_SM, p.ink_primary)
-                                v.text_box("sz", format_bytes(ent.size_bytes), .Fixed { pt: 76.0f32 }, .Hug, sz)
+                                    let rel_bar = (ent.share_pct / max_share).to_f32()
+                                    draw_slim_bar(mut v, "bar", p, rel_bar, 80.0f32, acc)
+                                    v.text_box("sz", format_bytes(ent.size_bytes), .Fixed { pt: 76.0f32 }, .Hug, sz_st)
 
-                                v.row("acts", ui.Box { w: .Fixed { pt: 168.0f32 }, gap: SP_1, justify: .End, align: .Center }) { mut v =>
-                                    if ent.is_dir {
-                                        draw_button(mut v, "open", p, "Open", .Ghost, .Neutral, Msg.SpaceDrillInto { idx: ei })
+                                    v.row("acts", ui.Box { w: .Fixed { pt: 168.0f32 }, gap: SP_1, justify: .End, align: .Center }) { mut v =>
+                                        if ent.is_dir {
+                                            draw_button(mut v, "open", p, "Open", .Ghost, .Neutral, Msg.SpaceDrillInto { idx: ei })
+                                        }
+                                        draw_button(mut v, "rev", p, "Reveal", .Ghost, .Neutral, Msg.RevealSpaceEntry { idx: ei })
+                                        draw_button(mut v, "tr", p, "Trash", .Ghost, .Danger, Msg.RequestConfirm { action: .TrashSpaceEntry { idx: ei } })
                                     }
-                                    draw_button(mut v, "rev", p, "Reveal", .Ghost, .Neutral, Msg.RevealSpaceEntry { idx: ei })
-                                    draw_button(mut v, "tr", p, "Trash", .Ghost, .Danger, Msg.RequestConfirm { action: .TrashSpaceEntry { idx: ei } })
                                 }
+                                v.rect("sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0f32 }, style: rule_st })
                             }
-                            draw_h_rule_subtle(mut v, "sr_$ei", p)
                         }
                     }
                 }
