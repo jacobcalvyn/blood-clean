@@ -1,9 +1,9 @@
 # Blood Clean
 
-Blood Clean is an open-source native macOS cleaner, disk analyzer, application uninstaller, duplicate finder, and performance monitor for Apple Silicon Macs. It is written in **Blood (`v0.0.26`)** with Metal GPU rendering (`pkg/ui`, `ui.app.Runner`, `ui.desktop`, and `motion`) and a thin Objective-C/C macOS bridge (`native/macos_bridge.m`).
+Blood Clean is an open-source native macOS cleaner, disk analyzer, application uninstaller, duplicate finder, and performance monitor for Apple Silicon Macs. It is written in **Blood (`v0.0.28`)** with Metal GPU rendering (`pkg/ui`, `ui.app.Runner`, `ui.desktop`, and `motion`) and a thin Objective-C/C macOS bridge (`native/macos_bridge.m`).
 
 > [!WARNING]
-> **AI-Built & Pre-Alpha Disclaimer:** Blood Clean was built end-to-end using **Google Gemini** in **Google Antigravity** on top of **Blood (`v0.0.26`, early pre-alpha)**. There is **no guarantee of security, data safety, or production stability**. Blood offers no backward compatibility before `v1.0`, and this project has not undergone an independent security audit. Always keep backups and review results in **Dry Run Mode** before enabling live cleanup.
+> **AI-Built & Pre-Alpha Disclaimer:** Blood Clean was built end-to-end using **Google Gemini** in **Google Antigravity** on top of **Blood (`v0.0.28`, early pre-alpha)**. There is **no guarantee of security, data safety, or production stability**. Blood offers no backward compatibility before `v1.0`, and this project has not undergone an independent security audit. Always keep backups and review results in **Dry Run Mode** before enabling live cleanup.
 
 ## Preview
 
@@ -18,7 +18,7 @@ Blood Clean is an open-source native macOS cleaner, disk analyzer, application u
 ## Requirements
 
 - **Mac:** Apple Silicon (`arm64`) running macOS 14.4+ (default Blood target: macOS 15.0+)
-- **Compiler:** [Blood `v0.0.26`](https://github.com/anomalyco/blood) (pinned in `package.blood`)
+- **Compiler:** [Blood `v0.0.28`](https://github.com/anomalyco/blood) (pinned in `package.blood`)
 - **Tools:** Xcode Command Line Tools 16.3+
 
 ## Architecture & Performance

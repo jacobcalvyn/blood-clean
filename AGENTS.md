@@ -1,8 +1,8 @@
 # Blood Clean Agent & Contributor Instructions
 
-This is an open-source native macOS desktop utility written in **Blood (`v0.0.26`, early pre-alpha)** (`package.blood` + `src/*.blood` + `native/macos_bridge.m`).
+This is an open-source native macOS desktop utility written in **Blood (`v0.0.28`, early pre-alpha)** (`package.blood` + `src/*.blood` + `native/macos_bridge.m`).
 
-> **Transparency & Risk Notice:** Blood Clean was built end-to-end using **Google Gemini** in **Google Antigravity** on top of pre-alpha **Blood (`v0.0.26`)**. It is provided as-is without any guarantee of security or production stability. Always test disk-mutating changes in **Dry Run Mode** first and keep backups.
+> **Transparency & Risk Notice:** Blood Clean was built end-to-end using **Google Gemini** in **Google Antigravity** on top of pre-alpha **Blood (`v0.0.28`)**. It is provided as-is without any guarantee of security or production stability. Always test disk-mutating changes in **Dry Run Mode** first and keep backups.
 
 ## Toolchain & Verification Gate
 
@@ -21,7 +21,7 @@ When modifying `native/macos_bridge.m` or UI files, also run `./scripts/bundle_a
 
 ## Repository Layout
 
-- `package.blood` / `package.lock`: Pinned `toolchain: "0.0.26"`, runtime deps (`ui`, `ui.app`, `ui.desktop`, `ui.tokens`, `binfmt`, `motion`), FFI link rules, and test-only `verify` dep.
+- `package.blood` / `package.lock`: Pinned `toolchain: "0.0.28"`, runtime deps (`ui`, `ui.app`, `ui.desktop`, `ui.tokens`, `binfmt`, `motion`), FFI link rules, and test-only `verify` dep.
 - `assets/AppIcon.icns` / `scripts/generate_icon.swift` / `scripts/bundle_app.sh` / `scripts/install_app.sh` / `Makefile`: Native macOS squircle `.icns` asset, reproducible CoreGraphics/SwiftUI icon generator, `.app` bundler (auto-detecting local `Apple Development`, `Developer ID Application` with Hardened Runtime, or ad-hoc `-` signing), and `/Applications` / `~/Applications` installer/uninstaller.
 - `native/macos_bridge.m`: Thin Objective-C/C macOS bridge (`getattrlistbulk` APFS batch scanner with hard-link dedup, `F_LOG2PHYS_EXT` clone detection, `Security` code-signature App Groups, Mach/IOKit/pressure/swap telemetry, `libproc` processes, `NSStatusItem` menu bar, `SMAppService` Login Items, Finder Trash, `launchctl bootout`, and `realpath`-verified `~/.Trash` entry removal).
 - `src/bridge.blood`: Typed FFI bindings separating thread-safe `shareable extern service MacSys` from main-thread `extern service MacUiSys`.

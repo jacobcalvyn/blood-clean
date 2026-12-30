@@ -2,7 +2,7 @@
 
 ## Important Disclaimer (AI-Built & Pre-Alpha Stack)
 
-Blood Clean is built end-to-end with **Google Gemini** in **Google Antigravity**, on top of **Blood (`v0.0.26`, early pre-alpha)**.
+Blood Clean is built end-to-end with **Google Gemini** in **Google Antigravity**, on top of **Blood (`v0.0.28`, early pre-alpha)**.
 
 - **No warranty of security or stability:** This project has not undergone an independent security audit. Use it at your own risk, keep backups (such as Time Machine), and review targets in **Dry Run Mode** before enabling Live Safe Trash.
 - **Pre-alpha language & stdlib:** Blood (`anomalyco/blood`) offers no backward compatibility before `v1.0`, and its `std.hash` / `std.crypto` / `pkg/tls` modules are unaudited. Blood Clean is an offline local desktop utility: it makes no network connections and uses `std.hash.Blake3` solely for local file-duplicate equality bucketing, never for cryptographic security or authentication.

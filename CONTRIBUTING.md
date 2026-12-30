@@ -1,6 +1,6 @@
 # Contributing to Blood Clean
 
-Contributions from both human developers and AI coding agents are welcome. Blood Clean is an open-source native macOS desktop utility written in **Blood (`v0.0.26`)**.
+Contributions from both human developers and AI coding agents are welcome. Blood Clean is an open-source native macOS desktop utility written in **Blood (`v0.0.28`)**.
 
 Read [AGENTS.md](AGENTS.md) before making changes. It documents the architecture, safety invariants, UI design rules, and microcopy standards enforced across the repository.
 
@@ -8,7 +8,7 @@ Read [AGENTS.md](AGENTS.md) before making changes. It documents the architecture
 
 - **Hardware & OS:** Apple Silicon Mac (`arm64`) running macOS 14.4+ (default Blood target: macOS 15.0+)
 - **Xcode Command Line Tools:** 16.3+ (`xcode-select --install`)
-- **Blood Toolchain:** `0.0.26` (pinned in `package.blood`)
+- **Blood Toolchain:** `0.0.28` (pinned in `package.blood`)
 
 Verify your local toolchain:
 

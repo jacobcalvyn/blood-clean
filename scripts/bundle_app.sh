@@ -30,7 +30,7 @@ if [ "$(uname -s)" != "Darwin" ] || [ "$(uname -m)" != "arm64" ]; then
 fi
 
 if ! command -v blood >/dev/null 2>&1; then
-    echo "error: 'blood' compiler not found in PATH. Install Blood v0.0.26 first." >&2
+    echo "error: 'blood' compiler not found in PATH. Install Blood v0.0.28 first." >&2
     exit 1
 fi
 
