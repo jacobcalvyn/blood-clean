@@ -2,10 +2,10 @@
 namespace blood_clean
 
 pub enum ScanJob {
-    SmartCare { large_min_bytes: u64 }
-    SystemJunk
+    SmartCare { large_min_bytes: u64, exclusions: Vec<str> }
+    SystemJunk { exclusions: Vec<str> }
     SpaceLens { dir: str }
-    MyClutter { large_min_bytes: u64 }
+    MyClutter { large_min_bytes: u64, exclusions: Vec<str> }
     Applications
 }
 
@@ -35,6 +35,7 @@ pub enum WorkerEvent {
     MaintenanceDone {
         result: MaintenanceResult
         disk: DiskStats
+        local_snapshots: Vec<str>
     }
 }
 
@@ -54,7 +55,7 @@ pub fn execute_worker_job(
     home: str,
     move mailbox: std.sync.Shared<std.sync.Mutex<WorkerMailbox>>,
     move active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
-) needs { std.sys.Fs, MacSys, std.tasks.Tasks } {
+) needs { std.sys.Fs, std.sys.Process, MacSys, std.tasks.Tasks } {
     defer std.sync.Shared.release_mutex(move mailbox)
     defer std.sync.Shared.release(move active_gen)
     let gen = pkt.gen
@@ -67,15 +68,17 @@ pub fn execute_worker_job(
     let has_fda = has_full_disk_access()
 
     match move pkt.job {
-        .SmartCare { large_min_bytes } => {
+        .SmartCare { large_min_bytes, exclusions } => {
             set_progress(mailbox, gen, "Scanning caches, clutter, apps, and performance in parallel…", 0.25f32)
+            let ex_junk = exclusions.clone()
+            let ex_clutter = move exclusions
 
             let (junk, clutter, apps, perf) = scope {
                 let t_junk = fork {
-                    scan_system_junk(home, has_fda, active_gen, gen)
+                    scan_system_junk(home, has_fda, active_gen, gen, ex_junk)
                 }
                 let t_clutter = fork {
-                    scan_my_clutter(home, has_fda, active_gen, gen, large_min_bytes)
+                    scan_my_clutter(home, has_fda, active_gen, gen, large_min_bytes, ex_clutter)
                 }
                 let t_apps = fork {
                     scan_applications(home, has_fda, active_gen, gen)
@@ -108,9 +111,9 @@ pub fn execute_worker_job(
                 },
             )
         }
-        .SystemJunk => {
+        .SystemJunk { exclusions } => {
             set_progress(mailbox, gen, "Scanning caches, logs, and developer files…", 0.28f32)
-            let junk = scan_system_junk(home, has_fda, active_gen, gen)
+            let junk = scan_system_junk(home, has_fda, active_gen, gen, exclusions)
             if is_cancelled(active_gen, gen) {
                 finish_worker_cancelled(mailbox, gen)
                 return
@@ -126,9 +129,9 @@ pub fn execute_worker_job(
             }
             publish_scan_result(mailbox, gen, "Space Lens updated", .SpaceDone { snapshot: move snap })
         }
-        .MyClutter { large_min_bytes } => {
+        .MyClutter { large_min_bytes, exclusions } => {
             set_progress(mailbox, gen, "Scanning duplicates, large files, and installers…", 0.30f32)
-            let report = scan_my_clutter(home, has_fda, active_gen, gen, large_min_bytes)
+            let report = scan_my_clutter(home, has_fda, active_gen, gen, large_min_bytes, exclusions)
             if is_cancelled(active_gen, gen) {
                 finish_worker_cancelled(mailbox, gen)
                 return
@@ -155,9 +158,10 @@ pub fn execute_maintenance_job(
     defer std.sync.Shared.release_mutex(move mailbox)
     let res = run_maintenance_task(job.task, job.dry_run)
     let disk = get_disk_stats("/")
+    let snaps = list_local_snapshots()
     mailbox.with_mutex { mut m =>
         m.maint_active = false
-        m.events.push(.MaintenanceDone { result: move res, disk })
+        m.events.push(.MaintenanceDone { result: move res, disk, local_snapshots: move snaps })
     }
 }
 

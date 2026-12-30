@@ -23,6 +23,8 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         let mem_total = s.perf.metrics.mem_total
         let mem_wired = s.perf.metrics.mem_wired
         let mem_compressed = s.perf.metrics.mem_compressed
+        let mem_swap_used = s.perf.metrics.mem_swap_used
+        let mem_pressure = s.perf.metrics.mem_pressure_level
         let cpu_user_pct = s.perf.metrics.cpu_user_pct
         let cpu_sys_pct = s.perf.metrics.cpu_sys_pct
         let cpu_cores = s.perf.metrics.cpu_cores
@@ -50,16 +52,34 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             v.col("t_mem", ui.Box { w: .Fill, gap: SP_2, pad: ui.Insets.all(SP_4) }) { mut v =>
                 v.row("h", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
                     let l = st_col_header(mut v, p)
-                    let pct = st_mono(mut v, FS_XS, p.ink_secondary)
+                    let p_col = if mem_pressure == 4u32 {
+                        p.danger
+                    } else if mem_pressure == 2u32 {
+                        p.warn
+                    } else {
+                        p.ok
+                    }
+                    let pct = st_mono(mut v, FS_XS, p_col)
                     v.text_box("l", "Memory", .Hug, .Hug, l)
-                    v.text_box("p", format_pct(mem_ratio.to_f64() * 100.0), .Hug, .Hug, pct)
+                    v.text_box("p", memory_pressure_label(mem_pressure), .Hug, .Hug, pct)
                 }
                 let big = st_mono(mut v, FS_LG, p.ink_primary)
                 v.text("v", "${format_bytes_binary(mem_used)} / ${format_bytes_binary(mem_total)}", big)
-                let col = if mem_ratio > 0.85f32 { p.danger } else if mem_ratio > 0.72f32 { p.warn } else { p.accent }
+                let col = if mem_pressure == 4u32 {
+                    p.danger
+                } else if mem_pressure == 2u32 || mem_ratio > 0.82f32 {
+                    p.warn
+                } else {
+                    p.accent
+                }
                 draw_slim_bar(mut v, "mb", p, mem_ratio, tel_bar_w, col)
                 let det = st_muted(mut v, p, FS_XS)
-                v.text("d", "Wired ${format_bytes_binary(mem_wired)} · Comp ${format_bytes_binary(mem_compressed)}", det)
+                let mem_det = if mem_swap_used > 0 {
+                    "Wired ${format_bytes_binary(mem_wired)} · Swap ${format_bytes_binary(mem_swap_used)}"
+                } else {
+                    "Wired ${format_bytes_binary(mem_wired)} · Comp ${format_bytes_binary(mem_compressed)}"
+                }
+                v.text("d", mem_det, det)
             }
             draw_v_rule(mut v, "tv1", p)
 
@@ -91,7 +111,13 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 let col = if disk_ratio > 0.90f32 { p.danger } else if disk_ratio > 0.78f32 { p.warn } else { p.ok }
                 draw_slim_bar(mut v, "db", p, disk_ratio, tel_bar_w, col)
                 let det = st_muted(mut v, p, FS_XS)
-                v.text("d", "Purgeable ${format_bytes(d.purgeable_bytes)}", det)
+                let snap_n = s.perf.local_snapshots.len()
+                let disk_det = if snap_n > 0 {
+                    "Purgeable ${format_bytes(d.purgeable_bytes)} · ${format_plural(snap_n, "snapshot", "snapshots")}"
+                } else {
+                    "Purgeable ${format_bytes(d.purgeable_bytes)}"
+                }
+                v.text("d", disk_det, det)
             }
             draw_v_rule(mut v, "tv3", p)
 
@@ -172,7 +198,7 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         let ch = st_col_header(mut v, p)
                         let chr = st_col_header_right(mut v, p)
                         v.text_box("c1", "Login & background items (${s.perf.launch_items.len()})", .Fill, .Hug, ch)
-                        v.text_box("c2", "Scope", .Fixed { pt: 92.0f32 }, .Hug, ch)
+                        v.text_box("c2", "Scope", .Fixed { pt: 108.0f32 }, .Hug, ch)
                         v.text_box("c3", "Actions", .Fixed { pt: 120.0f32 }, .Hug, chr)
                     }
                     draw_h_rule_subtle(mut v, "lah_r", p)
@@ -197,8 +223,8 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                                 let item = s.perf.launch_items[li]
                                 v.col_ix(li, ui.Box { w: .Fill, gap: 0.0f32 }) { mut v =>
                                     v.row("r", ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_6, SP_2), style: pr_row_st }) { mut v =>
-                                        v.text_box("n", truncate_middle(item.label, 36), .Fill, .Hug, la_n_st)
-                                        v.text_box("sc", item.scope.badge(), .Fixed { pt: 92.0f32 }, .Hug, la_sc_st)
+                                        v.text_box("n", truncate_middle(item.label, 34), .Fill, .Hug, la_n_st)
+                                        v.text_box("sc", item.scope.badge(), .Fixed { pt: 108.0f32 }, .Hug, la_sc_st)
                                         v.row("acts", ui.Box { w: .Fixed { pt: 120.0f32 }, gap: SP_1, justify: .End, align: .Center }) { mut v =>
                                             draw_button(mut v, "rev", p, "Reveal", .Ghost, .Neutral, Msg.RevealLaunchItem { idx: li })
                                             if item.removable {
@@ -225,14 +251,16 @@ pub fn draw_performance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     }
                     draw_h_rule_subtle(mut v, "mh_r", p)
 
-                    draw_maint_row(s, p, mut v, "mt_dns", "Flush DNS Cache", "Reset cached domain lookups", .FlushDns)
+                    draw_maint_row(s, p, mut v, "mt_dns", "Flush Directory DNS Cache", "Reset user Directory Service DNS cache", .FlushDns)
                     draw_h_rule_subtle(mut v, "mr1", p)
                     draw_maint_row(s, p, mut v, "mt_qlc", "Clear QuickLook Cache", "Rebuild Finder preview thumbnails", .ResetQuickLookCache)
                     draw_h_rule_subtle(mut v, "mr2", p)
-                    draw_maint_row(s, p, mut v, "mt_qlg", "Reload QuickLook Generators", "Refresh Finder preview extensions", .ResetQuickLookGenerators)
+                    draw_maint_row(s, p, mut v, "mt_snap", "Check Local Snapshots", "Inspect active Time Machine snapshots", .InspectLocalSnapshots)
                     draw_h_rule_subtle(mut v, "mr3", p)
-                    draw_maint_row(s, p, mut v, "mt_font", "Reset User Font Cache", "Rebuild your user font database", .ClearUserFontCache)
-                    draw_h_rule(mut v, "mr4", p)
+                    draw_maint_row(s, p, mut v, "mt_sim", "Clean Unavailable Simulators", "Remove outdated Xcode simulator devices", .PruneUnavailableSimulators)
+                    draw_h_rule_subtle(mut v, "mr4", p)
+                    draw_maint_row(s, p, mut v, "mt_ls", "Refresh Open With Menu", "Update user app file associations", .RebuildLaunchServices)
+                    draw_h_rule(mut v, "mr5", p)
 
                     v.row("mt_trash", ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_4, SP_4) }) { mut v =>
                         v.col("t", ui.Box { w: .Fill, gap: 2.0f32 }) { mut v =>

@@ -20,6 +20,8 @@ pub struct AppLeftover {
     pub path: str
     pub size_bytes: u64
     pub selected: bool = true
+    pub is_shared: bool = false
+    pub is_launch_agent: bool = false
 }
 
 pub struct InstalledApp {
@@ -168,13 +170,64 @@ priv struct AppCandidate {
     fallback_name: str
 }
 
+priv struct ExtraLeftoverSpec {
+    label: str
+    path: str
+    default_selected: bool
+    is_shared: bool
+    is_launch_agent: bool
+    requires_fda: bool
+}
+
+priv struct AppPrep {
+    full_path: str
+    fallback_name: str
+    meta: AppPlistMeta
+    app_groups: Vec<str>
+    extra_leftovers: Vec<ExtraLeftoverSpec> = []
+}
+
+priv struct UserAgentEntry {
+    path: str
+    name_lower: str
+    body_lower: str
+}
+
 priv struct ScannedAppOut {
     app: Option<InstalledApp>
     skipped_restricted: u64
 }
 
-/// Scans `/Applications` and `~/Applications` in parallel for installed `.app` bundles and their user Library leftovers.
-/// When `has_fda` is false, skips `~/Library/Containers` so macOS 14+ does not pop per-app TCC dialogs.
+priv fn load_user_launch_agents(home: str) -> Vec<UserAgentEntry> needs { std.sys.Fs } {
+    let dir = "$home/Library/LaunchAgents"
+    let out: Vec<UserAgentEntry> = []
+    let entries = (try std.sys.Fs.list(dir)).ok() ?? []
+    for entry in entries {
+        if !entry.name.ends_with(".plist") { continue }
+        let full = join_child(dir, entry.name)
+        let body = read_plist_snippet_lower(full)
+        out.push(UserAgentEntry {
+            path: move full,
+            name_lower: ascii_lower(entry.name),
+            body_lower: move body,
+        })
+    }
+    out
+}
+
+priv fn read_plist_snippet_lower(path: str) -> str needs { std.sys.Fs } {
+    let open_res = try std.sys.Fs.open(path, .Read)
+    let .Ok(fd) = open_res else { return "" }
+    defer { let _ = try std.sys.Fs.close(move fd) }
+    let buf = std.bytes.Bytes.with_capacity(4096)
+    let n = (try std.sys.Fs.read_at(fd, 0, 4096, mut buf)).ok() ?? 0
+    if n == 0 { return "" }
+    ascii_lower(std.text.from_utf8_lossy(buf.view_of()))
+}
+
+/// Scans `/Applications` and `~/Applications` in parallel for installed `.app` bundles and their user Library leftovers,
+/// including code-signature App Group Containers (excluding shared suites from auto-selection) and owned LaunchAgents.
+/// When `has_fda` is false, skips `~/Library/Containers` and `Group Containers` without triggering per-app TCC dialogs.
 pub fn scan_applications(
     home: str,
     has_fda: bool,
@@ -201,32 +254,102 @@ pub fn scan_applications(
         }
     }
 
-    let scanned = std.tasks.par_map_dynamic(candidates.view_of(), 1u64) { cand =>
+    // Pass 1: Read Info.plist + embedded code-signature App Groups in parallel so we can detect shared suites safely.
+    let preps = std.tasks.par_map_dynamic(candidates.view_of(), 1u64) { cand =>
+        let meta = read_app_plist(cand.full_path) ?? AppPlistMeta {
+            display_name: cand.fallback_name.clone(),
+            bundle_id: "",
+            version: "",
+            executable: "",
+            min_os: "",
+        }
+        let groups = if is_cancelled(active_gen, gen) { [] } else { read_app_groups(cand.full_path) }
+        AppPrep {
+            full_path: cand.full_path.clone(),
+            fallback_name: cand.fallback_name.clone(),
+            meta: move meta,
+            app_groups: move groups,
+        }
+    }
+
+    let group_counts: std.SecureMap<str, u64> = new_secure_map()
+    for prep in preps {
+        let app_seen_g = new_secure_str_set()
+        for gid in prep.app_groups {
+            let k = ascii_lower(gid)
+            if app_seen_g.contains_str(k) { continue }
+            app_seen_g.insert(k.clone(), true)
+            let cur = group_counts.remove(k) ?? 0
+            group_counts.insert(move k, cur.saturating_add(1))
+        }
+    }
+
+    let user_agents = load_user_launch_agents(home)
+    for pi in 0..preps.len() {
+        let extras: Vec<ExtraLeftoverSpec> = []
+        for gid in preps[pi].app_groups {
+            let k = ascii_lower(gid)
+            let refs = match group_counts.get_view_str(k) {
+                .Some(n) => n
+                .None => 1
+            }
+            let shared = refs > 1
+            extras.push(ExtraLeftoverSpec {
+                label: if shared { "Shared Group" } else { "Group Container" },
+                path: "$home/Library/Group Containers/$gid",
+                default_selected: !shared,
+                is_shared: shared,
+                is_launch_agent: false,
+                requires_fda: true,
+            })
+        }
+        let low_bid = ascii_lower(preps[pi].meta.bundle_id)
+        let low_app_path = ascii_lower(preps[pi].full_path)
+        for ua in user_agents {
+            let bid_match = low_bid.len() >= 5 && (ua.name_lower.starts_with(low_bid) || ua.body_lower.contains(low_bid))
+            let path_match = !low_app_path.is_empty() && ua.body_lower.contains(low_app_path)
+            if bid_match || path_match {
+                extras.push(ExtraLeftoverSpec {
+                    label: "Background Item",
+                    path: ua.path.clone(),
+                    default_selected: true,
+                    is_shared: false,
+                    is_launch_agent: true,
+                    requires_fda: false,
+                })
+            }
+        }
+        preps[pi].extra_leftovers = move extras
+    }
+
+    // Pass 2: Measure bundle sizes, inspect Mach-O architecture, and measure verified leftovers in parallel.
+    let scanned = std.tasks.par_map_dynamic(preps.view_of(), 1u64) { prep =>
         if is_cancelled(active_gen, gen) {
             ScannedAppOut { app: .None, skipped_restricted: 0 }
         } else {
-            let meta = read_app_plist(cand.full_path) ?? AppPlistMeta {
-                display_name: cand.fallback_name.clone(),
-                bundle_id: "",
-                version: "",
-                executable: "",
-                min_os: "",
-            }
-            let m = measure_path_opts(cand.full_path, 25_000, 10u32, active_gen, gen, ScanOpts {})
-            let (arch, x86_bytes) = inspect_app_binary(cand.full_path, meta.executable)
-            let (leftovers, skipped_c) = find_app_leftovers(home, cand.fallback_name, meta, has_fda, active_gen, gen)
+            let m = measure_path_opts(prep.full_path, 25_000, 10u32, active_gen, gen, ScanOpts {})
+            let (arch, x86_bytes) = inspect_app_binary(prep.full_path, prep.meta.executable)
+            let (leftovers, skipped_c) = find_app_leftovers(
+                home,
+                prep.fallback_name,
+                prep.meta,
+                prep.extra_leftovers,
+                has_fda,
+                active_gen,
+                gen,
+            )
             let leftovers_sum: u64 = 0
             for lf in leftovers {
                 leftovers_sum = leftovers_sum.saturating_add(lf.size_bytes)
             }
-            let running = is_app_running(meta.bundle_id)
+            let running = is_app_running(prep.meta.bundle_id)
 
             ScannedAppOut {
                 app: .Some(InstalledApp {
-                    name: meta.display_name,
-                    bundle_id: meta.bundle_id,
-                    version: meta.version,
-                    path: cand.full_path.clone(),
+                    name: prep.meta.display_name.clone(),
+                    bundle_id: prep.meta.bundle_id.clone(),
+                    version: prep.meta.version.clone(),
+                    path: prep.full_path.clone(),
                     bundle_bytes: m.allocated_bytes,
                     leftovers_bytes: leftovers_sum,
                     x86_slice_bytes: x86_bytes,
@@ -265,6 +388,7 @@ priv fn find_app_leftovers(
     home: str,
     bundle_name: str,
     meta: AppPlistMeta,
+    extra_leftovers: Vec<ExtraLeftoverSpec>,
     has_fda: bool,
     active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
     gen: u64,
@@ -276,31 +400,52 @@ priv fn find_app_leftovers(
     let skipped_restricted: u64 = 0
 
     if !bundle_id.is_empty() {
-        check_leftover_candidate("Preferences", "$home/Library/Preferences/$bundle_id.plist", mut seen, mut out, active_gen, gen)
-        check_leftover_candidate("Caches", "$home/Library/Caches/$bundle_id", mut seen, mut out, active_gen, gen)
-        check_leftover_candidate("App Support", "$home/Library/Application Support/$bundle_id", mut seen, mut out, active_gen, gen)
-        check_leftover_candidate("Saved State", "$home/Library/Saved Application State/$bundle_id.savedState", mut seen, mut out, active_gen, gen)
-        check_leftover_candidate("HTTP Storage", "$home/Library/HTTPStorages/$bundle_id", mut seen, mut out, active_gen, gen)
-        check_leftover_candidate("WebKit Data", "$home/Library/WebKit/$bundle_id", mut seen, mut out, active_gen, gen)
-        check_leftover_candidate("Logs", "$home/Library/Logs/$bundle_id", mut seen, mut out, active_gen, gen)
+        check_leftover_candidate("Preferences", "$home/Library/Preferences/$bundle_id.plist", true, false, false, mut seen, mut out, active_gen, gen)
+        check_leftover_candidate("Caches", "$home/Library/Caches/$bundle_id", true, false, false, mut seen, mut out, active_gen, gen)
+        check_leftover_candidate("App Support", "$home/Library/Application Support/$bundle_id", true, false, false, mut seen, mut out, active_gen, gen)
+        check_leftover_candidate("App Scripts", "$home/Library/Application Scripts/$bundle_id", true, false, false, mut seen, mut out, active_gen, gen)
+        check_leftover_candidate("Saved State", "$home/Library/Saved Application State/$bundle_id.savedState", true, false, false, mut seen, mut out, active_gen, gen)
+        check_leftover_candidate("HTTP Storage", "$home/Library/HTTPStorages/$bundle_id", true, false, false, mut seen, mut out, active_gen, gen)
+        check_leftover_candidate("WebKit Data", "$home/Library/WebKit/$bundle_id", true, false, false, mut seen, mut out, active_gen, gen)
+        check_leftover_candidate("Logs", "$home/Library/Logs/$bundle_id", true, false, false, mut seen, mut out, active_gen, gen)
         let container_path = "$home/Library/Containers/$bundle_id"
         if has_fda {
-            check_leftover_candidate("Container", container_path, mut seen, mut out, active_gen, gen)
+            check_leftover_candidate("Container", container_path, true, false, false, mut seen, mut out, active_gen, gen)
         } else if lstat_path(container_path) is .Some(_) {
             skipped_restricted = skipped_restricted.saturating_add(1)
         }
     }
 
+    for ex in extra_leftovers {
+        if ex.requires_fda && !has_fda {
+            if lstat_path(ex.path) is .Some(_) {
+                skipped_restricted = skipped_restricted.saturating_add(1)
+            }
+            continue
+        }
+        check_leftover_candidate(
+            ex.label,
+            ex.path,
+            ex.default_selected,
+            ex.is_shared,
+            ex.is_launch_agent,
+            mut seen,
+            mut out,
+            active_gen,
+            gen,
+        )
+    }
+
     if !display_name.is_empty() && display_name.len() >= 3 {
-        check_leftover_candidate("App Support", "$home/Library/Application Support/$display_name", mut seen, mut out, active_gen, gen)
-        check_leftover_candidate("Caches", "$home/Library/Caches/$display_name", mut seen, mut out, active_gen, gen)
-        check_leftover_candidate("Logs", "$home/Library/Logs/$display_name", mut seen, mut out, active_gen, gen)
+        check_leftover_candidate("App Support", "$home/Library/Application Support/$display_name", true, false, false, mut seen, mut out, active_gen, gen)
+        check_leftover_candidate("Caches", "$home/Library/Caches/$display_name", true, false, false, mut seen, mut out, active_gen, gen)
+        check_leftover_candidate("Logs", "$home/Library/Logs/$display_name", true, false, false, mut seen, mut out, active_gen, gen)
     }
 
     if !bundle_name.is_empty() && bundle_name != display_name && bundle_name.len() >= 3 {
-        check_leftover_candidate("App Support", "$home/Library/Application Support/$bundle_name", mut seen, mut out, active_gen, gen)
-        check_leftover_candidate("Caches", "$home/Library/Caches/$bundle_name", mut seen, mut out, active_gen, gen)
-        check_leftover_candidate("Logs", "$home/Library/Logs/$bundle_name", mut seen, mut out, active_gen, gen)
+        check_leftover_candidate("App Support", "$home/Library/Application Support/$bundle_name", true, false, false, mut seen, mut out, active_gen, gen)
+        check_leftover_candidate("Caches", "$home/Library/Caches/$bundle_name", true, false, false, mut seen, mut out, active_gen, gen)
+        check_leftover_candidate("Logs", "$home/Library/Logs/$bundle_name", true, false, false, mut seen, mut out, active_gen, gen)
     }
 
     out.sort_by { a, b => b.size_bytes.cmp(a.size_bytes) }
@@ -310,6 +455,9 @@ priv fn find_app_leftovers(
 priv fn check_leftover_candidate(
     label: str,
     path: str,
+    default_selected: bool,
+    is_shared: bool,
+    is_launch_agent: bool,
     mut seen: std.SecureMap<str, bool>,
     mut out: Vec<AppLeftover>,
     active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
@@ -324,7 +472,9 @@ priv fn check_leftover_candidate(
         label: label.clone(),
         path: path.clone(),
         size_bytes: m.allocated_bytes,
-        selected: true,
+        selected: default_selected,
+        is_shared,
+        is_launch_agent,
     })
 }
 

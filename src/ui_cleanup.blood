@@ -174,13 +174,20 @@ pub fn draw_cleanup(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                                             draw_checkbox(mut v, "c", p, cs, Msg.ToggleJunkItem { cat_idx, item_idx: ii })
                                             draw_macos_file_icon(mut v, "ic", it.path, 20.0f32)
                                             v.col("info", ui.Box { w: .Fill, gap: 2.0f32 }) { mut v =>
-                                                v.text("n", truncate_tail(it.name, 40), n_st)
+                                                v.row("nr", ui.Box { w: .Fill, gap: SP_2, align: .Center }) { mut v =>
+                                                    v.text_box("n", truncate_tail(it.name, 34), .Hug, .Hug, n_st)
+                                                    if it.is_running_app {
+                                                        draw_inline_tag(mut v, "run", p, "Running", p.warn)
+                                                    } else if it.is_review_item && !it.is_trash_entry {
+                                                        draw_inline_tag(mut v, "rev", p, "Review", p.warn)
+                                                    }
+                                                }
                                                 let raw_sub = if it.note.is_empty() {
                                                     shorten_home(it.path, s.home)
                                                 } else {
-                                                    "${shorten_home(it.path, s.home)} · Partial"
+                                                    "${shorten_home(it.path, s.home)} · ${it.note}"
                                                 }
-                                                v.text("p", truncate_middle(raw_sub, 52), p_st)
+                                                v.text("p", truncate_middle(raw_sub, 62), p_st)
                                             }
                                             v.text_box("fc", format_count(it.file_count), .Fixed { pt: 64.0f32 }, .Hug, fc_st)
                                             v.row("rev_slot", ui.Box { w: .Fixed { pt: 64.0f32 }, justify: .End, align: .Center }) { mut v =>

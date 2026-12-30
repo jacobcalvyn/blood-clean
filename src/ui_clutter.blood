@@ -77,12 +77,13 @@ pub fn draw_clutter(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
         draw_h_rule(mut v, "clut_foot_rule", p)
         let sel_bytes = s.clutter.selected_bytes()
+        let sel_count = s.clutter.selected_count()
         let foot_st = v.style(ui.Style { bg: .Some(p.panel), pad: ui.Insets.xy(SP_6, SP_3) })
         v.row("clut_foot", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: foot_st }) { mut v =>
             v.row("sum", ui.Box { w: .Hug, gap: SP_4, align: .Center }) { mut v =>
                 let sel = st_mono(mut v, FS_BASE, p.ink_primary)
                 let meta = st_muted(mut v, p, FS_SM)
-                v.text_box("sel", "Selected: ${format_bytes(sel_bytes)}", .Hug, .Hug, sel)
+                v.text_box("sel", "Selected: ${format_bytes(sel_bytes)} (${format_item_count(sel_count)})", .Hug, .Hug, sel)
                 let base_meta = "${format_count(s.clutter.scanned_file_count)} files indexed · ${format_duration_ms(s.clutter.elapsed_ms)}"
                 let meta_txt = if s.clutter.skipped_denied > 0 {
                     "$base_meta · ${format_plural(s.clutter.skipped_denied, "protected folder", "protected folders")} skipped"
@@ -91,7 +92,7 @@ pub fn draw_clutter(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 }
                 v.text_box("meta", meta_txt, .Hug, .Hug, meta)
             }
-            if sel_bytes > 0 {
+            if sel_count > 0 {
                 let lbl = if s.dry_run {
                     "Preview Clean (${format_bytes(sel_bytes)})"
                 } else {
@@ -122,6 +123,7 @@ priv fn draw_duplicates_list(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let gh_h_st = st_heading(mut v, p, FS_BASE)
     let gh_hash_st = st_mono(mut v, FS_XS, p.ink_muted)
     let gh_w_st = st_mono_right(mut v, FS_SM, p.accent)
+    let gh_zero_st = st_mono_right(mut v, FS_SM, p.ink_muted)
     let cp_row_st = st_table_row(mut v, p, false)
     let cp_path_st = st_mono(mut v, FS_SM, p.ink_secondary)
     let rule_sub_st = v.style(ui.Style { bg: .Some(p.hairline_subtle) })
@@ -134,7 +136,11 @@ priv fn draw_duplicates_list(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     v.text_box("n", "${grp.copies.len()} identical copies · ${format_bytes(grp.file_size)} each", .Hug, .Hug, gh_h_st)
                     v.text_box("hb", "Verified match", .Hug, .Hug, gh_hash_st)
                 }
-                v.text_box("w", "${format_bytes(grp.wasted_bytes)} wasted", .Hug, .Hug, gh_w_st)
+                if grp.wasted_bytes > 0 {
+                    v.text_box("w", "${format_bytes(grp.wasted_bytes)} wasted", .Hug, .Hug, gh_w_st)
+                } else {
+                    v.text_box("w", "0 B extra (shared blocks)", .Hug, .Hug, gh_zero_st)
+                }
             }
             draw_h_rule(mut v, "gh_r", p)
 
@@ -147,10 +153,14 @@ priv fn draw_duplicates_list(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         draw_macos_file_icon(mut v, "ic", cp.path, 20.0f32)
                         if cp.is_original {
                             draw_inline_tag(mut v, "orig", p, "Original", p.ok)
+                        } else if cp.share_kind == .ApfsClone {
+                            draw_inline_tag(mut v, "cln", p, "Shared clone (0 B)", p.link)
+                        } else if cp.share_kind == .HardLink {
+                            draw_inline_tag(mut v, "hln", p, "Hard link (0 B)", p.link)
                         } else {
                             draw_inline_tag(mut v, "dup", p, "Copy", p.ink_secondary)
                         }
-                        v.text_box("p", truncate_middle(shorten_home(cp.path, s.home), 70), .Fill, .Hug, cp_path_st)
+                        v.text_box("p", truncate_middle(shorten_home(cp.path, s.home), 62), .Fill, .Hug, cp_path_st)
                         draw_button(mut v, "rev", p, "Reveal", .Ghost, .Neutral, Msg.RevealDuplicateCopy { group_idx: gi, copy_idx: ci })
                     }
                     v.rect("sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0f32 }, style: rule_sub_st })

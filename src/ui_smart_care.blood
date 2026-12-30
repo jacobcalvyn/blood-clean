@@ -211,14 +211,9 @@ pub fn draw_smart_care(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
                         draw_h_rule_subtle(mut v, "gp_rule", p)
 
-                        let mem_pct = if s.perf.metrics.mem_total > 0 {
-                            100.0 * s.perf.metrics.mem_used.to_f64() / s.perf.metrics.mem_total.to_f64()
-                        } else {
-                            0.0
-                        }
                         let cpu_pct = s.perf.metrics.cpu_user_pct + s.perf.metrics.cpu_sys_pct
                         v.row("gp_vitals", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, pad: ui.Insets.xy(SP_2, 0.0f32) }) { mut v =>
-                            draw_compact_vital(mut v, "v_ram", p, "Memory", format_pct(mem_pct))
+                            draw_compact_vital(mut v, "v_ram", p, "Pressure", memory_pressure_label(s.perf.metrics.mem_pressure_level))
                             draw_compact_vital(mut v, "v_cpu", p, "CPU", format_pct(cpu_pct))
                             draw_compact_vital(mut v, "v_th", p, "Thermal", thermal_state_label(s.perf.metrics.thermal_state))
                         }
@@ -355,11 +350,11 @@ pub fn draw_smart_care(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         draw_h_rule(mut v, "qh_r", p)
 
                         if s.audit_log.is_empty() {
-                            draw_sc_quick_task(s, p, mut v, "qm1", "Flush DNS Cache", "Reset cached domain lookups", .FlushDns)
+                            draw_sc_quick_task(s, p, mut v, "qm1", "Flush Directory DNS Cache", "Reset user Directory Service cache", .FlushDns)
                             draw_h_rule_subtle(mut v, "qmr1", p)
                             draw_sc_quick_task(s, p, mut v, "qm2", "Clear QuickLook Cache", "Rebuild Finder preview thumbnails", .ResetQuickLookCache)
                             draw_h_rule_subtle(mut v, "qmr2", p)
-                            draw_sc_quick_task(s, p, mut v, "qm3", "Reload QuickLook Generators", "Refresh Finder preview extensions", .ResetQuickLookGenerators)
+                            draw_sc_quick_task(s, p, mut v, "qm3", "Check Local Snapshots", "Inspect active Time Machine snapshots", .InspectLocalSnapshots)
                         } else {
                             let show_n = if s.audit_log.len() < 4 { s.audit_log.len() } else { 4 }
                             let ar_path_st = st_mono(mut v, FS_XS, p.ink_secondary)

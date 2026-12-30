@@ -98,8 +98,125 @@ pub fn load_saved_config() -> AppConfig needs { MacUiSys } {
     parse_config(load_prefs_raw())
 }
 
+pub fn load_saved_exclusions() -> Vec<str> needs { MacUiSys } {
+    parse_exclusions_from_prefs(load_prefs_raw())
+}
+
 pub fn save_app_config(cfg: AppConfig) needs { MacUiSys } {
     let _ = save_prefs_raw(serialize_config(cfg))
+}
+
+pub fn save_app_config_and_exclusions(cfg: AppConfig, exclusions: Vec<str>) needs { MacUiSys } {
+    let base = serialize_config(cfg)
+    let ex_line = serialize_exclusions_value(exclusions)
+    let _ = save_prefs_raw("${base}bc_exclusions=$ex_line\n")
+}
+
+/// Losslessly encodes a path list into a single `|`-delimited preference value.
+pub fn serialize_exclusions_value(exclusions: Vec<str>) -> str {
+    let out = std.bytes.Bytes.with_capacity(256)
+    let first = true
+    let count: u64 = 0
+    for raw in exclusions {
+        if count >= 32 { break }
+        let norm = normalize_lexical_path(raw.trim())
+        if norm.is_empty() || norm == "/" || norm.byte(0) != '/' { continue }
+        if !first {
+            out.push_byte('|')
+        }
+        first = false
+        count += 1
+        let bytes: [u8] = norm
+        for i in 0..bytes.len() {
+            let b = bytes[i]
+            if b == '%' {
+                out.push_byte('%')
+                out.push_byte('2')
+                out.push_byte('5')
+            } else if b == '|' {
+                out.push_byte('%')
+                out.push_byte('7')
+                out.push_byte('C')
+            } else if b == '\n' {
+                out.push_byte('%')
+                out.push_byte('0')
+                out.push_byte('A')
+            } else if b == '=' {
+                out.push_byte('%')
+                out.push_byte('3')
+                out.push_byte('D')
+            } else if b != 0u8 {
+                out.push_byte(b)
+            }
+        }
+    }
+    (try out.to_str()).ok() ?? ""
+}
+
+priv fn decode_exclusion_item(raw: str) -> str {
+    let bytes: [u8] = raw
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    let i: u64 = 0
+    while i < bytes.len() {
+        if bytes[i] == '%' && i + 2 < bytes.len() {
+            let h1 = bytes[i + 1]
+            let h2 = bytes[i + 2]
+            if h1 == '2' && h2 == '5' {
+                out.push_byte('%')
+                i += 3
+                continue
+            } else if h1 == '7' && (h2 == 'C' || h2 == 'c') {
+                out.push_byte('|')
+                i += 3
+                continue
+            } else if h1 == '0' && (h2 == 'A' || h2 == 'a') {
+                out.push_byte('\n')
+                i += 3
+                continue
+            } else if h1 == '3' && (h2 == 'D' || h2 == 'd') {
+                out.push_byte('=')
+                i += 3
+                continue
+            }
+        }
+        out.push_byte(bytes[i])
+        i += 1
+    }
+    (try out.to_str()).ok() ?? ""
+}
+
+/// Parses `bc_exclusions=...` from raw `NSUserDefaults` key=value lines with deduplication and cap.
+pub fn parse_exclusions_from_prefs(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if raw.is_empty() { return out }
+    for line in raw.lines() {
+        if !line.starts_with("bc_exclusions=") { continue }
+        let val: view str = line[14..]
+        if val.is_empty() { continue }
+        let items = val.to_owned().split("|")
+        for it in items {
+            if out.len() >= 32 { break }
+            if it.is_empty() { continue }
+            let decoded = decode_exclusion_item(it)
+            let _ = add_exclusion_path(mut out, decoded)
+        }
+    }
+    out
+}
+
+/// Adds an exclusion path if valid, unique (case-insensitive), and under the cap (32).
+pub fn add_exclusion_path(mut exclusions: Vec<str>, path: str) -> bool {
+    if exclusions.len() >= 32 { return false }
+    let norm = normalize_lexical_path(path.trim())
+    if norm.is_empty() || norm == "/" || norm.byte(0) != '/' { return false }
+    let key = ascii_lower(norm)
+    for ex in exclusions {
+        if ascii_lower(normalize_lexical_path(ex)) == key {
+            return false
+        }
+    }
+    exclusions.push(move norm)
+    true
 }
 
 /// Synchronizes the native macOS `NSStatusItem` with current config and live telemetry.
@@ -118,7 +235,12 @@ pub fn sync_menu_bar_from_state(s: AppState) needs { MacUiSys } {
     let used_pct = safe_ratio(s.perf.disk.used_bytes, s.perf.disk.total_bytes) * 100.0f32
     let disk_line = "Macintosh HD: ${format_bytes(s.perf.disk.free_bytes)} free (${format_pct(used_pct.to_f64())} used)"
     let mem_pct = safe_ratio(s.perf.metrics.mem_used, s.perf.metrics.mem_total) * 100.0f32
+    let press_lbl = memory_pressure_label(s.perf.metrics.mem_pressure_level)
     let cpu_pct = s.perf.metrics.cpu_user_pct + s.perf.metrics.cpu_sys_pct
-    let perf_line = "Memory: ${format_pct(mem_pct.to_f64())}  ·  CPU: ${format_pct(cpu_pct)}"
+    let perf_line = if s.perf.metrics.mem_swap_used > 0 {
+        "Memory: ${format_pct(mem_pct.to_f64())} ($press_lbl) · Swap ${format_bytes_binary(s.perf.metrics.mem_swap_used)} · CPU ${format_pct(cpu_pct)}"
+    } else {
+        "Memory: ${format_pct(mem_pct.to_f64())} ($press_lbl) · CPU ${format_pct(cpu_pct)}"
+    }
     update_menu_bar(title, disk_line, perf_line, s.dry_run)
 }

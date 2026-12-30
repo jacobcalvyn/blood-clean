@@ -87,6 +87,7 @@ pub enum Msg {
     SelectAppFilter { filter: AppsFilter }
     SelectApp { idx: u64 }
     ToggleAppLeftover { app_idx: u64, leftover_idx: u64 }
+    QuitSelectedApp
     RevealSelectedApp
     RevealAppLeftover { app_idx: u64, leftover_idx: u64 }
 
@@ -114,6 +115,8 @@ pub enum Msg {
     SetDarkMode { dark: bool }
     OpenPrivacyPane { pane: PrivacyPane }
     OpenFdaAssistant
+    AddExclusionFolder
+    RemoveExclusion { idx: u64 }
     ClearSpaceCache
     ResetSettings
     RelaunchApp
@@ -131,6 +134,7 @@ pub struct AppState {
     pub theme_style: ThemeStyle = .Blood
     pub dark_mode: bool = false
     pub config: AppConfig = AppConfig {}
+    pub exclusions: Vec<str> = []
     pub persist_config: bool = false
     pub login_item_status: LoginItemStatus = .Off
     pub app_bundle_path: str = ""

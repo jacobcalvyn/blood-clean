@@ -216,6 +216,21 @@ pub fn draw_space_lens(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                                 v.text_box("sz", format_bytes(other_bytes), .Fixed { pt: 64.0f32 }, .Hug, sz_st)
                             }
                         }
+
+                        // Transparent APFS Purgeable & Local Snapshots accounting (DaisyDisk-style Hidden Space clarity)
+                        draw_h_rule_subtle(mut v, "leg_snap_r", p)
+                        v.col("leg_hidden", ui.Box { w: .Fill, gap: 2.0f32, pad: ui.Insets.xy(SP_2, SP_2) }) { mut v =>
+                            let ch = st_col_header(mut v, p)
+                            let d_st = st_muted(mut v, p, FS_XS)
+                            v.text("hh", "System purgeable & snapshots", ch)
+                            let snap_n = s.perf.local_snapshots.len()
+                            let snap_txt = if snap_n > 0 {
+                                "Purgeable ${format_bytes(s.perf.disk.purgeable_bytes)} · ${format_plural(snap_n, "local snapshot", "local snapshots")} active"
+                            } else {
+                                "Purgeable ${format_bytes(s.perf.disk.purgeable_bytes)} · No active local snapshots"
+                            }
+                            v.text("hd", snap_txt, d_st)
+                        }
                     }
                 }
             }
@@ -274,7 +289,12 @@ pub fn draw_space_lens(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                                     }
                                     let rel_bar = (ent.share_pct / max_share).to_f32()
                                     draw_slim_bar(mut v, "bar", p, rel_bar, 80.0f32, acc)
-                                    v.text_box("sz", format_bytes(ent.size_bytes), .Fixed { pt: 76.0f32 }, .Hug, sz_st)
+                                    let sz_lbl = if ent.truncated {
+                                        "~${format_bytes(ent.size_bytes)}"
+                                    } else {
+                                        format_bytes(ent.size_bytes)
+                                    }
+                                    v.text_box("sz", sz_lbl, .Fixed { pt: 76.0f32 }, .Hug, sz_st)
 
                                     v.row("acts", ui.Box { w: .Fixed { pt: 168.0f32 }, gap: SP_1, justify: .End, align: .Center }) { mut v =>
                                         if ent.is_dir {

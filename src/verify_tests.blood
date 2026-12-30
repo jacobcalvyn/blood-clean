@@ -833,3 +833,57 @@ test "verify.property proves AppConfig serialization round-trip and menu bar rea
     }
     rt.assert_all()
 }
+
+@tag("verify")
+test "verify.property proves exclusions encoding round-trip and APFS boundary matching" {
+    let rt = verify.ReachTracker.new()
+    rt.expect(.Sometimes, "excluded_child_hit")
+    rt.expect(.Sometimes, "sibling_prefix_safe")
+    rt.expect(.Sometimes, "special_chars_preserved")
+
+    let pool: Vec<str> = [
+        "/Users/alice/Projects/Keep",
+        "/Users/alice/Downloads/Work|Archive",
+        "/Users/alice/Documents/100%=Done",
+        "/Users/alice/Library/Caches/com.example.keep",
+    ]
+
+    verify.property(verify.TrialOptions { seed: 4219u64, trials: 180u64, name: "exclusions_roundtrip_apfs" }) { mut t =>
+        let ex: Vec<str> = []
+        let n = 1u64 + t.pick(3u64)
+        for _ in 0..n {
+            let chosen = pick_str(mut t, pool.view_of())
+            let _ = add_exclusion_path(mut ex, chosen)
+        }
+        let encoded = "bc_exclusions=${serialize_exclusions_value(ex)}\n"
+        let decoded = parse_exclusions_from_prefs(encoded)
+
+        let roundtrip_ok = decoded.len() == ex.len()
+        if roundtrip_ok {
+            for i in 0..ex.len() {
+                if decoded[i] != ex[i] {
+                    roundtrip_ok = false
+                }
+            }
+        }
+
+        let special_ok = false
+        for p in decoded {
+            if p.contains("|") || p.contains("=") || p.contains("%") {
+                special_ok = true
+            }
+        }
+        let _ = rt.sometimes("special_chars_preserved", special_ok && roundtrip_ok)
+
+        let base = decoded[0]
+        let child = inject_extra_slashes(mut t, random_ascii_case(mut t, "$base/sub/file.bin"))
+        let sibling = "${base}Other/file.bin"
+        let hit_child = is_path_excluded(child, decoded)
+        let miss_sibling = !is_path_excluded(sibling, decoded)
+        let _ = rt.sometimes("excluded_child_hit", hit_child)
+        let _ = rt.sometimes("sibling_prefix_safe", miss_sibling)
+
+        roundtrip_ok && hit_child && miss_sibling
+    }
+    rt.assert_all()
+}

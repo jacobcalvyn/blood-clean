@@ -6,6 +6,7 @@ pub enum LaunchScope {
     UserAgent
     SystemAgent
     SystemDaemon
+    AppLoginItem
 }
 
 pub struct LaunchItem {
@@ -20,8 +21,9 @@ pub struct LaunchItem {
 pub enum MaintenanceTaskId {
     FlushDns
     ResetQuickLookCache
-    ResetQuickLookGenerators
-    ClearUserFontCache
+    InspectLocalSnapshots
+    PruneUnavailableSimulators
+    RebuildLaunchServices
     EmptyTrash
 }
 
@@ -36,6 +38,7 @@ pub struct PerformanceSnapshot {
     pub disk: DiskStats = DiskStats {}
     pub processes: Vec<ProcessRow> = []
     pub launch_items: Vec<LaunchItem> = []
+    pub local_snapshots: Vec<str> = []
 }
 
 pub fn LaunchScope.badge(s: LaunchScope) -> str {
@@ -43,6 +46,17 @@ pub fn LaunchScope.badge(s: LaunchScope) -> str {
         .UserAgent => "User Agent"
         .SystemAgent => "System Agent"
         .SystemDaemon => "System Daemon"
+        .AppLoginItem => "App Login Item"
+    }
+}
+
+pub fn memory_pressure_label(level: u32) -> str {
+    if level == 4u32 {
+        "Critical"
+    } else if level == 2u32 {
+        "Warning"
+    } else {
+        "Normal"
     }
 }
 
@@ -58,27 +72,76 @@ pub fn thermal_state_label(state: u32) -> str {
     }
 }
 
-/// Captures live CPU, RAM, Disk, and Top Process metrics via the macOS Mach/IOKit/libproc bridge.
-pub fn sample_live_performance(home: str, include_launch_items: bool) -> PerformanceSnapshot needs { std.sys.Fs, MacSys } {
+/// Lists active APFS Time Machine local snapshots on `/` without root privileges.
+pub fn list_local_snapshots() -> Vec<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/tmutil")
+    std.sys.arg(mut cmd, "listlocalsnapshots")
+    std.sys.arg(mut cmd, "/")
+    let res = try std.sys.Process.run_status(cmd)
+    let out: Vec<str> = []
+    if move res is .Ok(r) {
+        for line in r.stdout.lines() {
+            let trimmed = line.trim()
+            if trimmed.starts_with("com.apple.") || trimmed.ends_with(".local") {
+                out.push(trimmed)
+            }
+        }
+    }
+    out
+}
+
+/// Captures live CPU, RAM, Pressure, Swap, Disk, Top Processes, background items, and local snapshots.
+pub fn sample_live_performance(home: str, include_launch_items: bool) -> PerformanceSnapshot needs { std.sys.Fs, std.sys.Process, MacSys } {
     let metrics = get_system_metrics()
     let disk = get_disk_stats("/")
     let processes = list_top_processes(28u32)
     let launch_items = if include_launch_items { scan_launch_items(home) } else { [] }
+    let local_snapshots = if include_launch_items { list_local_snapshots() } else { [] }
     PerformanceSnapshot {
         metrics,
         disk,
         processes: move processes,
         launch_items: move launch_items,
+        local_snapshots: move local_snapshots,
     }
 }
 
-/// Lists LaunchAgents and LaunchDaemons so users can audit background login items.
+/// Lists LaunchAgents, LaunchDaemons, and embedded app login helpers (`SMAppService`) so users can audit background items.
 pub fn scan_launch_items(home: str) -> Vec<LaunchItem> needs { std.sys.Fs, MacSys } {
     let out: Vec<LaunchItem> = []
     scan_launch_dir("$home/Library/LaunchAgents", .UserAgent, true, mut out)
     scan_launch_dir("/Library/LaunchAgents", .SystemAgent, false, mut out)
     scan_launch_dir("/Library/LaunchDaemons", .SystemDaemon, false, mut out)
+    scan_embedded_app_login_items("/Applications", mut out)
+    scan_embedded_app_login_items("$home/Applications", mut out)
     out
+}
+
+priv fn scan_embedded_app_login_items(apps_dir: str, mut out: Vec<LaunchItem>) needs { std.sys.Fs, MacSys } {
+    let apps = (try std.sys.Fs.list(apps_dir)).ok() ?? []
+    for entry in apps {
+        if !entry.name.ends_with(".app") { continue }
+        let app_path = join_child(apps_dir, entry.name)
+        let app_name = strip_app_suffix(entry.name)
+        let li_dir = "$app_path/Contents/Library/LoginItems"
+        let helpers = (try std.sys.Fs.list(li_dir)).ok() ?? []
+        for h in helpers {
+            if h.name == "." || h.name == ".." || h.name == ".DS_Store" { continue }
+            let h_path = join_child(li_dir, h.name)
+            let h_clean = strip_app_suffix(h.name)
+            let sz = match lstat_path(h_path) {
+                .Some(st) => st.allocated
+                .None => 0
+            }
+            out.push(LaunchItem {
+                label: "$app_name · $h_clean",
+                path: move h_path,
+                scope: .AppLoginItem,
+                size_bytes: sz,
+                removable: false,
+            })
+        }
+    }
 }
 
 priv fn scan_launch_dir(
@@ -117,12 +180,12 @@ pub fn run_maintenance_task(task: MaintenanceTaskId, dry_run: bool) -> Maintenan
         .FlushDns => {
             if dry_run {
                 return MaintenanceResult {
-                    task_name: "Flush DNS Cache",
+                    task_name: "Flush Directory DNS Cache",
                     ok: true,
-                    detail: "Preview: would reset the macOS DNS cache.",
+                    detail: "Preview: would reset the user Directory Service DNS cache.",
                 }
             }
-            run_simple_cmd("Flush DNS Cache", "/usr/bin/dscacheutil", ["-flushcache"])
+            run_simple_cmd("Flush Directory DNS Cache", "/usr/bin/dscacheutil", ["-flushcache"])
         }
         .ResetQuickLookCache => {
             if dry_run {
@@ -134,25 +197,60 @@ pub fn run_maintenance_task(task: MaintenanceTaskId, dry_run: bool) -> Maintenan
             }
             run_simple_cmd("Clear QuickLook Cache", "/usr/bin/qlmanage", ["-r", "cache"])
         }
-        .ResetQuickLookGenerators => {
+        .InspectLocalSnapshots => {
             if dry_run {
                 return MaintenanceResult {
-                    task_name: "Reload QuickLook Generators",
+                    task_name: "Check Local Snapshots",
                     ok: true,
-                    detail: "Preview: would reload Finder preview extensions.",
+                    detail: "Preview: would inspect active macOS Time Machine local snapshots on this drive.",
                 }
             }
-            run_simple_cmd("Reload QuickLook Generators", "/usr/bin/qlmanage", ["-r"])
+            let snaps = list_local_snapshots()
+            if snaps.is_empty() {
+                MaintenanceResult {
+                    task_name: "Check Local Snapshots",
+                    ok: true,
+                    detail: "No active local snapshots are holding hidden space on your startup volume.",
+                }
+            } else {
+                let latest = snaps[snaps.len() - 1]
+                MaintenanceResult {
+                    task_name: "Check Local Snapshots",
+                    ok: true,
+                    detail: "Found ${format_plural(snaps.len(), "local snapshot", "local snapshots")} (latest: $latest). macOS reclaims snapshot space automatically when free storage runs low.",
+                }
+            }
         }
-        .ClearUserFontCache => {
+        .PruneUnavailableSimulators => {
             if dry_run {
                 return MaintenanceResult {
-                    task_name: "Reset User Font Cache",
+                    task_name: "Clean Unavailable Simulators",
                     ok: true,
-                    detail: "Preview: would rebuild your user font database.",
+                    detail: "Preview: would remove outdated Xcode Simulator devices that no longer match an installed runtime.",
                 }
             }
-            run_simple_cmd("Reset User Font Cache", "/usr/bin/atsutil", ["databases", "-removeUser"])
+            if lstat_path("/Applications/Xcode.app") is .None {
+                return MaintenanceResult {
+                    task_name: "Clean Unavailable Simulators",
+                    ok: true,
+                    detail: "Xcode is not installed in /Applications. Nothing to prune.",
+                }
+            }
+            run_simple_cmd("Clean Unavailable Simulators", "/usr/bin/xcrun", ["simctl", "delete", "unavailable"])
+        }
+        .RebuildLaunchServices => {
+            if dry_run {
+                return MaintenanceResult {
+                    task_name: "Refresh Open With Menu",
+                    ok: true,
+                    detail: "Preview: would refresh macOS app registration in your user domain.",
+                }
+            }
+            run_simple_cmd(
+                "Refresh Open With Menu",
+                "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
+                ["-r", "-domain", "user"],
+            )
         }
         .EmptyTrash => {
             if dry_run {

@@ -223,6 +223,44 @@ pub fn draw_settings(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         }
                         draw_button(mut v, "clr_cache", p, "Clear Cache", .Secondary, .Neutral, Msg.ClearSpaceCache)
                     }
+                    draw_h_rule_subtle(mut v, "r_sf_4", p)
+
+                    // Custom excluded folders (skipped during System Junk & My Clutter scans)
+                    v.col("row_excl", ui.Box { w: .Fill, gap: SP_2, pad: ui.Insets.xy(SP_3, SP_3) }) { mut v =>
+                        v.row("hdr", ui.Box { w: .Fill, gap: SP_4, justify: .SpaceBetween, align: .Center }) { mut v =>
+                            v.col("copy", ui.Box { w: .Fill, gap: SP_1 }) { mut v =>
+                                let t = st_heading(mut v, p, FS_BASE)
+                                let d = st_muted(mut v, p, FS_SM)
+                                v.text_box("t", "Excluded folders (${s.exclusions.len()})", .Fill, .Hug, t)
+                                v.text_box("d", "Paths listed here are skipped by System Junk and My Clutter scans.", .Fill, .Hug, d)
+                            }
+                            draw_button(mut v, "add_excl", p, "Add Folder…", .Secondary, .Neutral, Msg.AddExclusionFolder)
+                        }
+                        if !s.exclusions.is_empty() {
+                            let ex_p_st = st_mono(mut v, FS_XS, p.ink_secondary)
+                            let ex_bg = v.style(ui.Style {
+                                bg: .Some(p.surface_alt),
+                                radius: RAD_MD,
+                                corners: .Rounded,
+                            })
+                            v.col("ex_list", ui.Box { w: .Fill, gap: 0.0f32, pad: ui.Insets.xy(SP_2, SP_1), style: ex_bg }) { mut v =>
+                                let sep_st = v.style(ui.Style { bg: .Some(p.hairline_subtle) })
+                                for ei in 0..s.exclusions.len() {
+                                    let ex_path = s.exclusions[ei]
+                                    v.col_ix(ei, ui.Box { w: .Fill, gap: 0.0f32 }) { mut v =>
+                                        v.row("r", ui.Box { w: .Fill, gap: SP_2, align: .Center, pad: ui.Insets.xy(SP_2, SP_1) }) { mut v =>
+                                            draw_sf_symbol(mut v, "ic", "folder", 18.0f32, 13.5f32, p.ink_muted)
+                                            v.text_box("p", truncate_middle(shorten_home(ex_path, s.home), 64), .Fill, .Hug, ex_p_st)
+                                            draw_button(mut v, "rm", p, "Remove", .Ghost, .Danger, Msg.RemoveExclusion { idx: ei })
+                                        }
+                                        if ei + 1 < s.exclusions.len() {
+                                            v.rect("sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0f32 }, style: sep_st })
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // Section 4: Appearance

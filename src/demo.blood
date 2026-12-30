@@ -33,22 +33,32 @@ pub fn make_demo_state(style: ThemeStyle, dark: bool, tab: NavTab) -> AppState {
         JunkCategory {
             id: "xcode_dev",
             title: "Xcode & Apple Dev Junk",
-            subtitle: "Build intermediates, simulator caches, and device symbol files",
+            subtitle: "Build caches are auto-selected; Archives and DeviceSupport stay unchecked for review",
             badge: "Dev",
             risk: .Safe,
             items: [
                 JunkItem { name: "Xcode DerivedData", path: "$home/Library/Developer/Xcode/DerivedData", size_bytes: 6_420_000_000, file_count: 24_810, selected: true },
                 JunkItem { name: "CoreSimulator Caches", path: "$home/Library/Developer/CoreSimulator/Caches", size_bytes: 2_150_000_000, file_count: 4_120, selected: true },
+                JunkItem {
+                    name: "Xcode Archives",
+                    path: "$home/Library/Developer/Xcode/Archives",
+                    size_bytes: 3_480_000_000,
+                    file_count: 612,
+                    selected: false,
+                    is_review_item: true,
+                    note: "Contains release dSYM files for crash symbolication",
+                },
             ],
         },
         JunkCategory {
             id: "dev_caches",
-            title: "Developer Package Caches",
-            subtitle: "Downloaded tarballs and build caches from package managers",
+            title: "Developer & IDE Caches",
+            subtitle: "Package manager downloads, Playwright browsers, JetBrains, and editor caches",
             badge: "Dev",
             risk: .Safe,
             items: [
                 JunkItem { name: "Homebrew Downloads", path: "$home/Library/Caches/Homebrew", size_bytes: 3_120_000_000, file_count: 342, selected: true },
+                JunkItem { name: "Playwright Browsers", path: "$home/Library/Caches/ms-playwright", size_bytes: 2_260_000_000, file_count: 7_840, selected: true },
                 JunkItem { name: "npm Cache", path: "$home/.npm/_cacache", size_bytes: 1_840_000_000, file_count: 14_230, selected: true },
                 JunkItem { name: "Cargo Registry Cache", path: "$home/.cargo/registry/cache", size_bytes: 960_000_000, file_count: 2_615, selected: true },
             ],
@@ -56,11 +66,11 @@ pub fn make_demo_state(style: ThemeStyle, dark: bool, tab: NavTab) -> AppState {
         JunkCategory {
             id: "browser_caches",
             title: "Browser Caches",
-            subtitle: "Cached web media and scripts; passwords, cookies, and history stay untouched",
+            subtitle: "Cached web media only; running browsers stay unchecked to protect open databases",
             badge: "Safe",
             risk: .Safe,
             items: [
-                JunkItem { name: "Browser Web Cache", path: "$home/Library/Caches/Browser/Default", size_bytes: 1_340_000_000, file_count: 7_420, selected: true },
+                JunkItem { name: "Browser Web Cache", path: "$home/Library/Caches/Browser/Default", size_bytes: 1_340_000_000, file_count: 7_420, selected: false, is_running_app: true, note: "App is running; quit before cleaning" },
             ],
         },
         JunkCategory {
@@ -127,17 +137,17 @@ pub fn make_demo_state(style: ThemeStyle, dark: bool, tab: NavTab) -> AppState {
             DuplicateGroup {
                 hash_short: "7d3e90ab5142",
                 file_size: 165_000_000,
-                wasted_bytes: 330_000_000,
+                wasted_bytes: 165_000_000,
                 copies: [
                     DuplicateCopy { name: "release-bundle.zip", path: "$home/Documents/release-bundle.zip", mtime_secs: 1_759_000_000, is_original: true, selected: false },
                     DuplicateCopy { name: "release-bundle (1).zip", path: "$home/Downloads/release-bundle (1).zip", mtime_secs: 1_761_000_000, is_original: false, selected: true },
-                    DuplicateCopy { name: "release-bundle (2).zip", path: "$home/Desktop/release-bundle (2).zip", mtime_secs: 1_762_000_000, is_original: false, selected: true },
+                    DuplicateCopy { name: "release-bundle (clone).zip", path: "$home/Desktop/release-bundle (clone).zip", mtime_secs: 1_762_000_000, is_original: false, selected: false, share_kind: .ApfsClone },
                 ],
             },
         ],
         total_large_bytes: 7_550_000_000,
         total_installer_bytes: 865_000_000,
-        total_duplicate_wasted: 810_000_000,
+        total_duplicate_wasted: 645_000_000,
         scanned_file_count: 1_284,
         elapsed_ms: 482,
     }
@@ -157,6 +167,7 @@ pub fn make_demo_state(style: ThemeStyle, dark: bool, tab: NavTab) -> AppState {
                 leftovers: [
                     AppLeftover { label: "App Support", path: "$home/Library/Application Support/Studio IDE", size_bytes: 2_890_000_000, selected: true },
                     AppLeftover { label: "Caches", path: "$home/Library/Caches/com.example.studio-ide", size_bytes: 350_000_000, selected: true },
+                    AppLeftover { label: "Background Item", path: "$home/Library/LaunchAgents/com.example.studio.updater.plist", size_bytes: 4_096, selected: true, is_launch_agent: true },
                 ],
             },
             InstalledApp {
@@ -171,6 +182,7 @@ pub fn make_demo_state(style: ThemeStyle, dark: bool, tab: NavTab) -> AppState {
                 is_running: false,
                 leftovers: [
                     AppLeftover { label: "Container", path: "$home/Library/Containers/com.example.containers", size_bytes: 12_400_000_000, selected: true },
+                    AppLeftover { label: "Shared Group", path: "$home/Library/Group Containers/group.com.example.suite", size_bytes: 140_000_000, selected: false, is_shared: true },
                 ],
             },
             InstalledApp {
@@ -214,11 +226,14 @@ pub fn make_demo_state(style: ThemeStyle, dark: bool, tab: NavTab) -> AppState {
             mem_compressed: 1_288_490_188,
             mem_cached: 6_442_450_944,
             mem_free: 18_897_856_103,
+            mem_swap_used: 1_610_612_736,
+            mem_swap_total: 4_294_967_296,
             cpu_user_pct: 11.4,
             cpu_sys_pct: 4.8,
             cpu_idle_pct: 83.8,
             cpu_cores: 12u32,
             thermal_state: 0u32,
+            mem_pressure_level: 1u32,
             uptime_secs: 184_200,
             battery_pct: 88,
             battery_charging: 1,
@@ -240,7 +255,11 @@ pub fn make_demo_state(style: ThemeStyle, dark: bool, tab: NavTab) -> AppState {
         launch_items: [
             LaunchItem { label: "com.example.studio.updater", path: "$home/Library/LaunchAgents/com.example.studio.updater.plist", scope: .UserAgent, size_bytes: 4_096, removable: true },
             LaunchItem { label: "com.example.sync.helper", path: "$home/Library/LaunchAgents/com.example.sync.helper.plist", scope: .UserAgent, size_bytes: 4_096, removable: true },
+            LaunchItem { label: "Studio IDE · Helper", path: "/Applications/Studio IDE.app/Contents/Library/LoginItems/Helper.app", scope: .AppLoginItem, size_bytes: 4_096, removable: false },
             LaunchItem { label: "org.example.local.daemon", path: "/Library/LaunchDaemons/org.example.local.daemon.plist", scope: .SystemDaemon, size_bytes: 4_096, removable: false },
+        ],
+        local_snapshots: [
+            "com.apple.TimeMachine.2026-12-29-144736.local",
         ],
     }
 
@@ -263,6 +282,7 @@ pub fn make_demo_state(style: ThemeStyle, dark: bool, tab: NavTab) -> AppState {
         theme_style: style,
         dark_mode: dark,
         config: demo_cfg,
+        exclusions: ["$home/Projects/active-cache"],
         persist_config: false,
         login_item_status: .Enabled,
         app_bundle_path: "/Applications/Blood Clean.app",

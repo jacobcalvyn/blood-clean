@@ -24,21 +24,21 @@ Blood Clean is an open-source native macOS cleaner, disk analyzer, application u
 ## Architecture & Performance
 
 - **Native Metal desktop UI:** Renders directly with Blood's GPU UI stack (`pkg/ui`) in a unified macOS sidebar window. Uses Blood's official `ui.tokens` theme (Blood Crimson and Steel Slate) by default. Press `Cmd+Shift+T` to switch to macOS Aqua or `Cmd+Shift+D` to toggle Light and Dark modes. Warm retained frames allocate `0` heap objects (`@budget(max_heap_allocs: 0)`).
-- **APFS batch scanning and multi-core workers:** Measures directory trees via macOS `getattrlistbulk`, with `fstatat` fallback for non-APFS drives. Skips non-local and cloud FileProvider mounts. Runs module scans and BLAKE3 hashing in parallel via `std.tasks`.
+- **APFS batch scanning and multi-core workers:** Measures directory trees via macOS `getattrlistbulk` with hard-link inode deduplication (`ATTR_CMN_FILEID` and `ATTR_FILE_LINKCOUNT`) and `fstatat` fallback for non-APFS drives. Skips non-local and cloud FileProvider mounts. Runs module scans and BLAKE3 hashing in parallel via `std.tasks`.
 - **Dry Run by default:** Launches in Preview mode so you can inspect scan results and simulate cleanups before changing files on disk.
 - **Reversible live cleanup:** Moves cleaned items to macOS Finder Trash (`NSFileManager.trashItemAtURL`) instead of unlinking them directly.
-- **Protected paths & hardened maps:** Hard-coded checks in `src/safety.blood` block `/System`, SIP directories, top-level home folders, Keychains, `.ssh`, `.gnupg`, `.aws`, `.kube`, and `.blood`. Untrusted filesystem paths and hash buckets use SipHash-keyed `std.SecureMap`, and cross-thread scan generation counters sit in `std.sync.CachePadded<Atomic<u64>>`.
+- **Protected paths & hardened maps:** Hard-coded checks in `src/safety.blood` block `/System`, SIP directories, top-level home folders, Keychains, `.ssh`, `.gnupg`, `.aws`, `.kube`, `.blood`, Xcode `UserData`, and iOS `Provisioning Profiles`. Untrusted filesystem paths and hash buckets use SipHash-keyed `std.SecureMap`, and cross-thread scan generation counters sit in `std.sync.CachePadded<Atomic<u64>>`.
 - **Compile-time thread separation:** `shareable extern service MacSys` exposes read-only POSIX, Mach, IOKit, and Foundation queries to worker threads. `extern service MacUiSys` restricts AppKit and Finder Trash calls to the main UI thread.
 
 ## Modules
 
-1. **Smart Care:** Shows a segmented Macintosh HD storage bar, radial disk usage gauge, and a one-click parallel scan across System Junk, My Clutter, Applications, and Performance. Includes top memory processes, quick maintenance tasks, and a session safety audit log.
-2. **Cleanup (System Junk):** Scans User App Caches, App Logs, Xcode & Apple Dev Junk, Developer Package Caches (Homebrew, npm, pnpm, Yarn, Bun, Cargo, Go, pip, uv, Gradle, CocoaPods), Browser Caches (keeping passwords, cookies, and history intact), AI & Model Caches (unchecked by default), and User Trash.
-3. **Space Lens:** Pairs an Okabe-Ito 4-series plus Other donut chart with a ranked folder explorer, cached folder navigation, and a native folder picker (`ui.desktop.open_files`). Disk usage is measured in parallel from APFS allocated blocks via `getattrlistbulk` without following symlinks or crossing cloud mounts.
-4. **My Clutter:** Finds exact duplicates with a parallel 2-stage BLAKE3 pipeline (size bucketing, 4 KiB head/tail hash, then full 64 KiB streaming hash) that keeps the oldest copy unselected. Also lists large files (`>= 50 MB`) and forgotten `.dmg`, `.pkg`, `.iso`, and `.xip` installers in `~/Downloads` in one pass.
-5. **Applications:** Scans `/Applications` and `~/Applications` in parallel, reads `Info.plist` files natively, and inspects Mach-O headers via Blood's `binfmt` to flag Universal Binaries (with Intel `x86_64` slice estimates) and Intel apps. Detects running apps and maps `~/Library` leftovers.
-6. **Performance & Maintenance:** Reports live Mach and IOKit metrics for Memory (binary GiB), CPU, APFS storage, Thermal state, Uptime, and Battery. Lists top memory processes and audits `LaunchAgents` and `LaunchDaemons`. Runs user-scoped maintenance tasks: Flush DNS, Clear QuickLook Cache, Reload QuickLook Generators, Reset User Font Cache, and Empty Trash.
-7. **Settings (`Cmd+,`):** Manages the macOS menu bar status item (`NSStatusItem`), Launch at Login (`SMAppService`), and saved preferences (`NSUserDefaults`). Includes a floating 4-permission guide (`NSPanel` and `NSDraggingSource`) with a draggable `Blood Clean.app` icon and direct links to Privacy & Security panes. Also sets the Dry Run launch default, auto-scan on launch, My Clutter large file threshold, theme style, and one-click app relaunch.
+1. **Smart Care:** Shows a segmented Macintosh HD storage bar, radial disk usage gauge, memory pressure, and a one-click parallel scan across System Junk, My Clutter, Applications, and Performance. Includes top memory processes, quick maintenance tasks, and a session safety audit log.
+2. **Cleanup (System Junk):** Scans User App Caches, App Logs, Xcode & Apple Dev Junk (keeping Xcode Archives and DeviceSupport unchecked for review to protect release `dSYM` files), Developer & IDE Caches (Homebrew, npm, pnpm, Yarn, Bun, Cargo, Go, pip, uv, Gradle, CocoaPods, Playwright, JetBrains, VS Code, Cursor, and Maven review), Browser Caches, AI & Model Caches, and User Trash. Detects running apps and leaves their caches unchecked to protect open databases.
+3. **Space Lens:** Pairs an Okabe-Ito 4-series plus Other donut chart with a ranked folder explorer, cached folder navigation, and a native folder picker (`ui.desktop.open_files`). Deduplicates hard links in `getattrlistbulk`, skips symlinks and cloud mounts, and reports purgeable space plus active local Time Machine snapshots.
+4. **My Clutter:** Finds exact duplicates with a parallel 2-stage BLAKE3 pipeline and checks APFS physical extents (`F_LOG2PHYS_EXT`) so APFS clones and hard links report `0 B` wasted and stay unselected. Skips macOS package bundles (`.photoslibrary`, `.fcpbundle`, `.logicx`, `.app`, `.xcodeproj`, `.rtfd`, and VM bundles) and lists large files and forgotten `~/Downloads` installers in one pass.
+5. **Applications:** Scans `/Applications` and `~/Applications` in parallel, inspects Mach-O headers via `binfmt` for Universal and Intel slices, and provides one-click graceful Quit (`NSRunningApplication.terminate`) for running apps. Reads embedded code-signature entitlements (`com.apple.security.application-groups`) to detect app-owned Group Containers while leaving shared suite groups unchecked, and unloads app `LaunchAgents` (`launchctl bootout`) before moving them to Trash.
+6. **Performance & Maintenance:** Reports live Mach and IOKit metrics for Memory, kernel Memory Pressure (`Normal`, `Warning`, `Critical`), Swap usage, CPU, APFS storage, Thermal state, Uptime, and Battery. Audits `LaunchAgents`, `LaunchDaemons`, and embedded app login items. Runs modern user-scoped maintenance tasks: Flush Directory DNS Cache, Clear QuickLook Cache, Check Local Snapshots, Clean Unavailable Simulators, Refresh Open With Menu, and Empty Trash.
+7. **Settings (`Cmd+,`):** Manages the macOS menu bar status item (`NSStatusItem` with memory pressure and swap stats), Launch at Login (`SMAppService`), custom excluded folders, and saved preferences (`NSUserDefaults`). Includes a floating 4-permission guide (`NSPanel` and `NSDraggingSource`) with a draggable `Blood Clean.app` icon, Dry Run launch default, auto-scan on launch, large file threshold, theme controls, and one-click app relaunch.
 
 ## macOS Permissions
 
@@ -103,7 +103,7 @@ Set `BLOOD_CLEAN_BUNDLE_ID="com.example.bloodclean"` if you maintain a custom fo
 
 ## Build, Test & Run
 
-To typecheck, lint, and run all 21 native unit/UI tests plus 7 deterministic VM `pkg/verify` specs:
+To typecheck, lint, and run all 23 native unit/UI tests plus 8 deterministic VM `pkg/verify` specs:
 
 ```sh
 make verify-all
@@ -146,6 +146,7 @@ make icon
 
 ## Contributing & Security
 
+- Download source code and releases only from `https://github.com/jacobcalvyn/blood-clean`. Do not run install commands from third-party lookalike domains.
 - Read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) before opening a pull request.
 - Read [SECURITY.md](SECURITY.md) for the full threat model, pre-alpha disclaimer, and private vulnerability reporting process.
 

@@ -6,6 +6,7 @@
 #import <Foundation/Foundation.h>
 #import <IOKit/ps/IOPowerSources.h>
 #import <IOKit/ps/IOPSKeys.h>
+#import <Security/Security.h>
 #import <ServiceManagement/ServiceManagement.h>
 #include <dirent.h>
 #include <errno.h>
@@ -77,11 +78,15 @@ typedef struct {
     uint64_t mem_compressed;
     uint64_t mem_cached;
     uint64_t mem_free;
+    uint64_t mem_swap_used;
+    uint64_t mem_swap_total;
     double cpu_user_pct;
     double cpu_sys_pct;
     double cpu_idle_pct;
     uint32_t cpu_cores;
     uint32_t thermal_state;
+    uint32_t mem_pressure_level;
+    uint32_t _reserved_pad;
     uint64_t uptime_secs;
     int32_t battery_pct;
     int32_t battery_charging;
@@ -603,6 +608,7 @@ static NSArray<NSString *> *bc_pref_keys(void) {
         @"bc_keep_running_on_close",
         @"bc_auto_scan_on_launch",
         @"bc_large_file_min_mb",
+        @"bc_exclusions",
     ];
 }
 
@@ -1475,12 +1481,29 @@ int32_t bc_get_system_metrics(BcSystemMetrics *out) {
     memset(out, 0, sizeof(*out));
     out->battery_pct = -1;
     out->battery_charging = -1;
+    out->mem_pressure_level = 1u;
 
     @autoreleasepool {
         uint64_t mem_total = 0;
         size_t sz = sizeof(mem_total);
         if (sysctlbyname("hw.memsize", &mem_total, &sz, NULL, 0) == 0) {
             out->mem_total = mem_total;
+        }
+
+        struct xsw_usage xsw;
+        memset(&xsw, 0, sizeof(xsw));
+        size_t xsw_sz = sizeof(xsw);
+        if (sysctlbyname("vm.swapusage", &xsw, &xsw_sz, NULL, 0) == 0) {
+            out->mem_swap_used = (uint64_t)xsw.xsu_used;
+            out->mem_swap_total = (uint64_t)xsw.xsu_total;
+        }
+
+        uint32_t press_lvl = 1u;
+        size_t press_sz = sizeof(press_lvl);
+        if (sysctlbyname("kern.memorystatus_vm_pressure_level", &press_lvl, &press_sz, NULL, 0) == 0) {
+            if (press_lvl == 1u || press_lvl == 2u || press_lvl == 4u) {
+                out->mem_pressure_level = press_lvl;
+            }
         }
 
         mach_port_t host = mach_host_self();
@@ -1691,6 +1714,235 @@ int32_t bc_is_app_running(const uint8_t *bid_ptr, size_t bid_len) {
     }
 }
 
+int32_t bc_list_running_bundle_ids(uint8_t *out_buf, size_t out_cap) {
+    if (!out_buf || out_cap == 0) return 0;
+    @autoreleasepool {
+        NSArray<NSRunningApplication *> *apps = [[NSWorkspace sharedWorkspace] runningApplications];
+        size_t pos = 0;
+        for (NSRunningApplication *app in apps) {
+            NSString *bid = app.bundleIdentifier;
+            if (!bid || bid.length == 0) continue;
+            const char *utf8 = [bid UTF8String];
+            if (!utf8 || utf8[0] == '\0') continue;
+            size_t len = strlen(utf8);
+            if (pos + len + 1 > out_cap) break;
+            bc_append_sanitized(out_buf, out_cap, &pos, utf8);
+            bc_append_byte(out_buf, out_cap, &pos, '\n');
+        }
+        return (int32_t)pos;
+    }
+}
+
+int32_t bc_terminate_app(const uint8_t *bid_ptr, size_t bid_len) {
+    if (!bid_ptr || bid_len == 0) return 0;
+    @autoreleasepool {
+        NSString *bid = bc_nsstring(bid_ptr, bid_len);
+        if (!bid || bid.length == 0) return 0;
+        pid_t selfPid = [[NSRunningApplication currentApplication] processIdentifier];
+        NSArray<NSRunningApplication *> *apps = [NSRunningApplication runningApplicationsWithBundleIdentifier:bid];
+        int32_t signaled = 0;
+        for (NSRunningApplication *app in apps) {
+            if (app.processIdentifier == selfPid) continue;
+            if ([app terminate]) {
+                signaled++;
+            }
+        }
+        return signaled;
+    }
+}
+
+int32_t bc_read_app_groups(
+    const uint8_t *app_ptr,
+    size_t app_len,
+    uint8_t *out_buf,
+    size_t out_cap
+) {
+    if (!app_ptr || app_len == 0 || !out_buf || out_cap == 0) return 0;
+    @autoreleasepool {
+        NSString *nsApp = bc_nsstring(app_ptr, app_len);
+        if (!nsApp || nsApp.length == 0) return 0;
+        NSURL *appURL = [NSURL fileURLWithPath:nsApp];
+        if (!appURL) return 0;
+
+        SecStaticCodeRef staticCode = NULL;
+        OSStatus st = SecStaticCodeCreateWithPath((__bridge CFURLRef)appURL, kSecCSDefaultFlags, &staticCode);
+        if (st != errSecSuccess || !staticCode) {
+            if (staticCode) CFRelease(staticCode);
+            return 0;
+        }
+
+        CFDictionaryRef signingInfo = NULL;
+        st = SecCodeCopySigningInformation(staticCode, kSecCSSigningInformation, &signingInfo);
+        CFRelease(staticCode);
+        if (st != errSecSuccess || !signingInfo) {
+            if (signingInfo) CFRelease(signingInfo);
+            return 0;
+        }
+
+        NSDictionary *infoDict = (__bridge_transfer NSDictionary *)signingInfo;
+        NSDictionary *entitlements = infoDict[(__bridge NSString *)kSecCodeInfoEntitlementsDict];
+        if (!entitlements || ![entitlements isKindOfClass:[NSDictionary class]]) {
+            return 0;
+        }
+
+        id rawGroups = entitlements[@"com.apple.security.application-groups"];
+        if (!rawGroups || ![rawGroups isKindOfClass:[NSArray class]]) {
+            return 0;
+        }
+
+        size_t pos = 0;
+        for (id item in (NSArray *)rawGroups) {
+            if (![item isKindOfClass:[NSString class]]) continue;
+            NSString *gid = (NSString *)item;
+            if (gid.length == 0 || [gid containsString:@"/"] || [gid containsString:@".."] || [gid containsString:@"\n"]) {
+                continue;
+            }
+            const char *utf8 = [gid UTF8String];
+            if (!utf8 || utf8[0] == '\0') continue;
+            size_t len = strlen(utf8);
+            if (pos + len + 1 > out_cap) break;
+            bc_append_sanitized(out_buf, out_cap, &pos, utf8);
+            bc_append_byte(out_buf, out_cap, &pos, '\n');
+        }
+        return (int32_t)pos;
+    }
+}
+
+int32_t bc_bootout_user_agent(const uint8_t *path_ptr, size_t path_len) {
+    char cpath[2048];
+    if (bc_to_cpath(path_ptr, path_len, cpath, sizeof(cpath)) != 0) return -1;
+    @autoreleasepool {
+        NSString *agentsDir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/LaunchAgents"];
+        const char *agents_c = [agentsDir UTF8String];
+        char real_agents[PATH_MAX];
+        if (!agents_c || !realpath(agents_c, real_agents)) return -1;
+
+        size_t len = strlen(cpath);
+        while (len > 1 && cpath[len - 1] == '/') cpath[--len] = '\0';
+        char *slash = strrchr(cpath, '/');
+        if (!slash || slash == cpath) return -1;
+        const char *leaf = slash + 1;
+        size_t leaf_len = strlen(leaf);
+        if (leaf_len < 7 || strncasecmp(leaf + leaf_len - 6, ".plist", 6) != 0) return -1;
+
+        char parent[2048];
+        size_t plen = (size_t)(slash - cpath);
+        if (plen >= sizeof(parent)) return -1;
+        memcpy(parent, cpath, plen);
+        parent[plen] = '\0';
+
+        char real_parent[PATH_MAX];
+        if (!realpath(parent, real_parent)) return -1;
+        if (strcmp(real_parent, real_agents) != 0) return -1;
+
+        char safe_plist[PATH_MAX + 512];
+        snprintf(safe_plist, sizeof(safe_plist), "%s/%s", real_parent, leaf);
+        NSString *nsPlist = [NSString stringWithUTF8String:safe_plist];
+        if (!nsPlist) return -1;
+
+        NSString *domain = [NSString stringWithFormat:@"gui/%u", (unsigned int)getuid()];
+        NSTask *task = [[NSTask alloc] init];
+        task.executableURL = [NSURL fileURLWithPath:@"/bin/launchctl"];
+        task.arguments = @[@"bootout", domain, nsPlist];
+        NSFileHandle *nullFh = [NSFileHandle fileHandleWithNullDevice];
+        task.standardOutput = nullFh;
+        task.standardError = nullFh;
+        NSError *err = nil;
+        if (![task launchAndReturnError:&err]) {
+            return -1;
+        }
+        [task waitUntilExit];
+        return (task.terminationStatus == 0) ? 0 : -1;
+    }
+}
+
+// Returns: 0 = independent copies, 1 = APFS clone sharing physical extents, 2 = hard link (same inode).
+int32_t bc_files_share_extents(
+    const uint8_t *a_ptr,
+    size_t a_len,
+    const uint8_t *b_ptr,
+    size_t b_len
+) {
+    char pathA[2048];
+    char pathB[2048];
+    if (bc_to_cpath(a_ptr, a_len, pathA, sizeof(pathA)) != 0) return 0;
+    if (bc_to_cpath(b_ptr, b_len, pathB, sizeof(pathB)) != 0) return 0;
+
+    int fdA = open(pathA, O_RDONLY | O_NOFOLLOW);
+    if (fdA < 0) return 0;
+    int fdB = open(pathB, O_RDONLY | O_NOFOLLOW);
+    if (fdB < 0) {
+        close(fdA);
+        return 0;
+    }
+
+    struct stat stA, stB;
+    if (fstat(fdA, &stA) != 0 || fstat(fdB, &stB) != 0) {
+        close(fdA);
+        close(fdB);
+        return 0;
+    }
+
+    if (!S_ISREG(stA.st_mode) || !S_ISREG(stB.st_mode)) {
+        close(fdA);
+        close(fdB);
+        return 0;
+    }
+
+    if (stA.st_dev == stB.st_dev && stA.st_ino == stB.st_ino) {
+        close(fdA);
+        close(fdB);
+        return 2;
+    }
+
+    if (stA.st_dev != stB.st_dev || stA.st_size != stB.st_size || stA.st_size <= 0) {
+        close(fdA);
+        close(fdB);
+        return 0;
+    }
+
+    int32_t result = 1;
+    off_t offset = 0;
+    const off_t max_chunk = 16 * 1024 * 1024;
+    int iters = 0;
+
+    while (offset < stA.st_size) {
+        if (++iters > 512) {
+            result = 0;
+            break;
+        }
+        off_t rem = stA.st_size - offset;
+        off_t qlen = (rem > max_chunk) ? max_chunk : rem;
+
+        struct log2phys l2pA;
+        struct log2phys l2pB;
+        memset(&l2pA, 0, sizeof(l2pA));
+        memset(&l2pB, 0, sizeof(l2pB));
+        l2pA.l2p_contigbytes = qlen;
+        l2pA.l2p_devoffset = offset;
+        l2pB.l2p_contigbytes = qlen;
+        l2pB.l2p_devoffset = offset;
+
+        if (fcntl(fdA, F_LOG2PHYS_EXT, &l2pA) != 0 || fcntl(fdB, F_LOG2PHYS_EXT, &l2pB) != 0) {
+            result = 0;
+            break;
+        }
+        if (l2pA.l2p_devoffset <= 0 || l2pB.l2p_devoffset <= 0 || l2pA.l2p_contigbytes <= 0) {
+            result = 0;
+            break;
+        }
+        if (l2pA.l2p_devoffset != l2pB.l2p_devoffset || l2pA.l2p_contigbytes != l2pB.l2p_contigbytes) {
+            result = 0;
+            break;
+        }
+        offset += l2pA.l2p_contigbytes;
+    }
+
+    close(fdA);
+    close(fdB);
+    return result;
+}
+
 typedef struct {
     int32_t pid;
     uint64_t rss;
@@ -1883,12 +2135,88 @@ static int bc_is_package_skip_dir(const char *name, size_t len) {
     if (len == 12 && strcasecmp(name, "CloudStorage") == 0) return 1;
     if (len == 16 && strcasecmp(name, "Mobile Documents") == 0) return 1;
     return bc_ends_with_ci(name, len, ".photoslibrary")
+        || bc_ends_with_ci(name, len, ".musiclibrary")
+        || bc_ends_with_ci(name, len, ".tvlibrary")
+        || bc_ends_with_ci(name, len, ".imovielibrary")
+        || bc_ends_with_ci(name, len, ".fcpbundle")
+        || bc_ends_with_ci(name, len, ".logicx")
+        || bc_ends_with_ci(name, len, ".band")
         || bc_ends_with_ci(name, len, ".app")
         || bc_ends_with_ci(name, len, ".framework")
+        || bc_ends_with_ci(name, len, ".bundle")
+        || bc_ends_with_ci(name, len, ".kext")
         || bc_ends_with_ci(name, len, ".xcodeproj")
+        || bc_ends_with_ci(name, len, ".xcworkspace")
         || bc_ends_with_ci(name, len, ".xcarchive")
+        || bc_ends_with_ci(name, len, ".playground")
+        || bc_ends_with_ci(name, len, ".rtfd")
+        || bc_ends_with_ci(name, len, ".pages")
+        || bc_ends_with_ci(name, len, ".numbers")
+        || bc_ends_with_ci(name, len, ".key")
+        || bc_ends_with_ci(name, len, ".sparsebundle")
         || bc_ends_with_ci(name, len, ".vmwarevm")
+        || bc_ends_with_ci(name, len, ".pvm")
         || bc_ends_with_ci(name, len, ".utm");
+}
+
+// Lightweight open-addressed uint64_t hash set for hard-link inode deduplication.
+typedef struct {
+    uint64_t *slots;
+    size_t cap;
+    size_t count;
+} BcInodeSet;
+
+static uint64_t bc_mix64(uint64_t x) {
+    x ^= x >> 30;
+    x *= 0xbf58476d1ce4e5b9ULL;
+    x ^= x >> 27;
+    x *= 0x94d049bb133111ebULL;
+    x ^= x >> 31;
+    return x;
+}
+
+static void bc_inodeset_free(BcInodeSet *s) {
+    if (!s) return;
+    free(s->slots);
+    s->slots = NULL;
+    s->cap = 0;
+    s->count = 0;
+}
+
+static int bc_inodeset_grow(BcInodeSet *s, size_t next_cap) {
+    uint64_t *ns = (uint64_t *)calloc(next_cap, sizeof(uint64_t));
+    if (!ns) return -1;
+    size_t mask = next_cap - 1;
+    for (size_t i = 0; i < s->cap; ++i) {
+        uint64_t k = s->slots[i];
+        if (k == 0) continue;
+        size_t idx = (size_t)(bc_mix64(k) & mask);
+        while (ns[idx] != 0) idx = (idx + 1) & mask;
+        ns[idx] = k;
+    }
+    free(s->slots);
+    s->slots = ns;
+    s->cap = next_cap;
+    return 0;
+}
+
+// Returns 1 if `key` was already seen, 0 if newly inserted (or on invalid/OOM).
+static int bc_inodeset_seen_or_insert(BcInodeSet *s, uint64_t key) {
+    if (!s || key == 0) return 0;
+    if (s->cap == 0) {
+        if (bc_inodeset_grow(s, 256) != 0) return 0;
+    } else if ((s->count + 1) * 10 >= s->cap * 7) {
+        if (bc_inodeset_grow(s, s->cap * 2) != 0) return 0;
+    }
+    size_t mask = s->cap - 1;
+    size_t idx = (size_t)(bc_mix64(key) & mask);
+    while (s->slots[idx] != 0) {
+        if (s->slots[idx] == key) return 1;
+        idx = (idx + 1) & mask;
+    }
+    s->slots[idx] = key;
+    s->count++;
+    return 0;
 }
 
 static const char *bc_home_rel_suffix(const char *path, const char *home, size_t home_len) {
@@ -2047,10 +2375,11 @@ int32_t bc_measure_tree(
     struct attrlist al;
     memset(&al, 0, sizeof(al));
     al.bitmapcount = ATTR_BIT_MAP_COUNT;
-    al.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_ERROR | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE | ATTR_CMN_FLAGS;
+    al.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_ERROR | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE | ATTR_CMN_FLAGS | ATTR_CMN_FILEID;
     al.dirattr = ATTR_DIR_MOUNTSTATUS;
-    al.fileattr = ATTR_FILE_ALLOCSIZE | ATTR_FILE_DATALENGTH;
+    al.fileattr = ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE | ATTR_FILE_DATALENGTH;
 
+    BcInodeSet seen_inodes = {0};
     uint64_t visited = 0;
 
     while (stack.len > 0) {
@@ -2174,11 +2503,25 @@ int32_t bc_measure_tree(
                     field += sizeof(cmn_flags);
                 }
 
+                uint64_t file_id = 0;
+                if (ret.commonattr & ATTR_CMN_FILEID) {
+                    if (field + sizeof(file_id) > entry_end) continue;
+                    memcpy(&file_id, field, sizeof(file_id));
+                    field += sizeof(file_id);
+                }
+
                 uint32_t mnt_status = 0;
                 if (ret.dirattr & ATTR_DIR_MOUNTSTATUS) {
                     if (field + sizeof(mnt_status) > entry_end) continue;
                     memcpy(&mnt_status, field, sizeof(mnt_status));
                     field += sizeof(mnt_status);
+                }
+
+                uint32_t link_count = 1;
+                if (ret.fileattr & ATTR_FILE_LINKCOUNT) {
+                    if (field + sizeof(link_count) > entry_end) continue;
+                    memcpy(&link_count, field, sizeof(link_count));
+                    field += sizeof(link_count);
                 }
 
                 off_t alloc_size = 0;
@@ -2226,10 +2569,13 @@ int32_t bc_measure_tree(
                     uint64_t logical = data_len > 0 ? (uint64_t)data_len : 0ULL;
                     uint64_t alloc = (has_alloc && alloc_size > 0) ? (uint64_t)alloc_size : (has_alloc ? 0ULL : logical);
                     int dataless = ((cmn_flags & SF_DATALESS) != 0) || (alloc == 0 && logical > 0);
-                    if (!dataless) {
+                    int dup_hardlink = (link_count > 1u && file_id != 0 && bc_inodeset_seen_or_insert(&seen_inodes, file_id));
+                    if (!dataless && !dup_hardlink) {
                         out->allocated_bytes += alloc;
                     }
-                    out->logical_bytes += logical;
+                    if (!dup_hardlink) {
+                        out->logical_bytes += logical;
+                    }
                     out->file_count++;
                 } else {
                     out->file_count++;
@@ -2273,8 +2619,9 @@ int32_t bc_measure_tree(
                         uint64_t logical = st.st_size > 0 ? (uint64_t)st.st_size : 0ULL;
                         uint64_t alloc = (uint64_t)st.st_blocks * 512ULL;
                         int dataless = ((st.st_flags & SF_DATALESS) != 0) || (alloc == 0 && logical > 0);
-                        if (!dataless) out->allocated_bytes += alloc;
-                        out->logical_bytes += logical;
+                        int dup_hardlink = (st.st_nlink > 1 && st.st_ino != 0 && bc_inodeset_seen_or_insert(&seen_inodes, (uint64_t)st.st_ino));
+                        if (!dataless && !dup_hardlink) out->allocated_bytes += alloc;
+                        if (!dup_hardlink) out->logical_bytes += logical;
                         out->file_count++;
                     } else {
                         out->file_count++;
@@ -2289,6 +2636,7 @@ int32_t bc_measure_tree(
         free(cur.path);
     }
 
+    bc_inodeset_free(&seen_inodes);
     bc_stack_free(&stack);
     free(bulk_buf);
     return 0;
@@ -2339,7 +2687,7 @@ int32_t bc_collect_files(
     struct attrlist al;
     memset(&al, 0, sizeof(al));
     al.bitmapcount = ATTR_BIT_MAP_COUNT;
-    al.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_ERROR | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE | ATTR_CMN_MODTIME | ATTR_CMN_FLAGS;
+    al.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_ERROR | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE | ATTR_CMN_MODTIME | ATTR_CMN_FLAGS | ATTR_CMN_FILEID;
     al.dirattr = ATTR_DIR_MOUNTSTATUS;
     al.fileattr = ATTR_FILE_ALLOCSIZE | ATTR_FILE_DATALENGTH;
 
@@ -2371,13 +2719,18 @@ int32_t bc_collect_files(
         }
 
         int out_full = 0;
+        int use_fallback = 0;
         for (;;) {
             if (bc_is_gen_cancelled(expected_gen) || visited >= max_entries || out_full) {
                 break;
             }
             int retcount = getattrlistbulk(dirfd, &al, bulk_buf, 65536, 0);
             if (retcount < 0) {
-                if (errno == EACCES || errno == EPERM) denied++;
+                if (errno == EACCES || errno == EPERM) {
+                    denied++;
+                } else if (errno == ENOTSUP || errno == EINVAL) {
+                    use_fallback = 1;
+                }
                 break;
             }
             if (retcount == 0) break;
@@ -2450,6 +2803,13 @@ int32_t bc_collect_files(
                     field += sizeof(cmn_flags);
                 }
 
+                uint64_t file_id = 0;
+                if (ret.commonattr & ATTR_CMN_FILEID) {
+                    if (field + sizeof(file_id) > entry_end) continue;
+                    memcpy(&file_id, field, sizeof(file_id));
+                    field += sizeof(file_id);
+                }
+
                 uint32_t mnt_status = 0;
                 if (ret.dirattr & ATTR_DIR_MOUNTSTATUS) {
                     if (field + sizeof(mnt_status) > entry_end) continue;
@@ -2504,15 +2864,16 @@ int32_t bc_collect_files(
 
                     char *child = bc_join_cpath(cur.path, name, name_len);
                     if (!child) continue;
-                    char numbuf[96];
+                    char numbuf[128];
                     uint64_t mtime_secs = mtime.tv_sec > 0 ? (uint64_t)mtime.tv_sec : 0ULL;
                     snprintf(
                         numbuf,
                         sizeof(numbuf),
-                        "%llu\t%llu\t%llu\t",
+                        "%llu\t%llu\t%llu\t%llu\t",
                         (unsigned long long)alloc,
                         (unsigned long long)logical,
-                        (unsigned long long)mtime_secs
+                        (unsigned long long)mtime_secs,
+                        (unsigned long long)file_id
                     );
                     size_t child_len = strlen(child);
                     size_t needed = strlen(numbuf) + name_len + 1 + child_len + 1;
@@ -2531,7 +2892,73 @@ int32_t bc_collect_files(
             }
         }
 
-        close(dirfd);
+        if (use_fallback && !out_full) {
+            DIR *d = fdopendir(dirfd);
+            if (d) {
+                struct dirent *ent = NULL;
+                while ((ent = readdir(d)) != NULL) {
+                    if (bc_is_gen_cancelled(expected_gen) || visited >= max_entries || out_full) break;
+                    if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+                    visited++;
+                    struct stat st;
+                    if (fstatat(dirfd, ent->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+                        if (errno == EACCES || errno == EPERM) denied++;
+                        continue;
+                    }
+                    size_t nlen = strlen(ent->d_name);
+                    if (S_ISDIR(st.st_mode)) {
+                        if (cur.depth < max_depth) {
+                            char *child = bc_join_cpath(cur.path, ent->d_name, nlen);
+                            if (!child) continue;
+                            int is_tcc = 0;
+                            if (bc_should_skip_child_dir(child, ent->d_name, nlen, home_buf, home_len, flags, &is_tcc)) {
+                                if (is_tcc) denied++;
+                                free(child);
+                                continue;
+                            }
+                            if (bc_stack_push(&stack, child, cur.depth + 1u) != 0) break;
+                        }
+                    } else if (S_ISREG(st.st_mode)) {
+                        uint64_t logical = st.st_size > 0 ? (uint64_t)st.st_size : 0ULL;
+                        uint64_t alloc = (uint64_t)st.st_blocks * 512ULL;
+                        int dataless = ((st.st_flags & SF_DATALESS) != 0) || (alloc == 0 && logical > 0);
+                        if (dataless || alloc == 0) continue;
+                        int is_match = (logical >= min_bytes) || (include_installers && logical >= 1ULL && bc_is_installer_cstr(ent->d_name, nlen));
+                        if (!is_match) continue;
+                        char *child = bc_join_cpath(cur.path, ent->d_name, nlen);
+                        if (!child) continue;
+                        char numbuf[128];
+                        uint64_t mtime_secs = st.st_mtimespec.tv_sec > 0 ? (uint64_t)st.st_mtimespec.tv_sec : 0ULL;
+                        snprintf(
+                            numbuf,
+                            sizeof(numbuf),
+                            "%llu\t%llu\t%llu\t%llu\t",
+                            (unsigned long long)alloc,
+                            (unsigned long long)logical,
+                            (unsigned long long)mtime_secs,
+                            (unsigned long long)st.st_ino
+                        );
+                        size_t child_len = strlen(child);
+                        size_t needed = strlen(numbuf) + nlen + 1 + child_len + 1;
+                        if (pos + needed > out_cap) {
+                            free(child);
+                            out_full = 1;
+                            break;
+                        }
+                        bc_append_raw(out_buf, out_cap, &pos, numbuf);
+                        bc_append_sanitized(out_buf, out_cap, &pos, ent->d_name);
+                        bc_append_byte(out_buf, out_cap, &pos, '\t');
+                        bc_append_sanitized(out_buf, out_cap, &pos, child);
+                        bc_append_byte(out_buf, out_cap, &pos, '\n');
+                        free(child);
+                    }
+                }
+                closedir(d);
+                dirfd = -1;
+            }
+        }
+
+        if (dirfd >= 0) close(dirfd);
         free(cur.path);
         if (out_full) break;
     }

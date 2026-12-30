@@ -84,7 +84,7 @@ pub fn scan_space_lens(
     let scan_opts = ScanOpts { skip_tcc, skip_cloud: !explicit_cloud_root }
     let results = std.tasks.par_map_dynamic(work.view_of(), 1u64) { item =>
         if item.is_dir {
-            let m = measure_path_opts(item.path, 40_000, 12u32, active_gen, gen, scan_opts)
+            let m = measure_path_opts(item.path, 80_000, 16u32, active_gen, gen, scan_opts)
             SpaceChildDone {
                 entry: SpaceEntry {
                     name: item.name.clone(),

@@ -210,6 +210,7 @@ pub fn draw_applications(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                             draw_inline_tag(mut v, "wt", p, "Running", p.warn)
                             let t = st_body(mut v, p, FS_SM)
                             v.text_box("wmsg", "Quit ${app.name} before uninstalling so macOS releases open file locks.", .Fill, .Hug, t)
+                            draw_button(mut v, "quit_app", p, "Quit App", .Secondary, .Neutral, Msg.QuitSelectedApp)
                         }
                         draw_h_rule(mut v, "ad_rw", p)
                     }
@@ -217,7 +218,7 @@ pub fn draw_applications(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     v.row("lf_col_h", ui.Box { w: .Fill, gap: SP_3, align: .Center, pad: ui.Insets.xy(SP_6, SP_2) }) { mut v =>
                         let ch = st_col_header(mut v, p)
                         let chr = st_col_header_right(mut v, p)
-                        v.text_box("c1", "Associated ~/Library files (${app.leftovers.len()})", .Fill, .Hug, ch)
+                        v.text_box("c1", "Associated ~/Library & background items (${app.leftovers.len()})", .Fill, .Hug, ch)
                         v.text_box("c2", "", .Fixed { pt: 64.0f32 }, .Hug, chr)
                         v.text_box("c3", "Size", .Fixed { pt: 76.0f32 }, .Hug, chr)
                     }
@@ -250,8 +251,11 @@ pub fn draw_applications(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                                         v.row("r", ui.Box { w: .Fill, gap: SP_2, align: .Center, pad: ui.Insets.xy(SP_2, SP_2), style: lf_row_st }) { mut v =>
                                             let cs: ui.kit.CheckState = if lf.selected { .Checked } else { .Unchecked }
                                             draw_checkbox(mut v, "c", p, cs, Msg.ToggleAppLeftover { app_idx, leftover_idx: li })
-                                            v.text_box("lbl", lf.label, .Fixed { pt: 84.0f32 }, .Hug, lbl_st)
-                                            v.text_box("p", truncate_middle(shorten_home(lf.path, s.home), 48), .Fill, .Hug, p_st)
+                                            v.text_box("lbl", lf.label, .Fixed { pt: 104.0f32 }, .Hug, lbl_st)
+                                            if lf.is_shared {
+                                                draw_inline_tag(mut v, "sh", p, "Shared", p.warn)
+                                            }
+                                            v.text_box("p", truncate_middle(shorten_home(lf.path, s.home), 44), .Fill, .Hug, p_st)
                                             v.row("rev_slot", ui.Box { w: .Fixed { pt: 64.0f32 }, justify: .End, align: .Center }) { mut v =>
                                                 draw_button(mut v, "rev", p, "Reveal", .Ghost, .Neutral, Msg.RevealAppLeftover { app_idx, leftover_idx: li })
                                             }

@@ -115,6 +115,13 @@ pub fn validate_trash_target(path: str, home: str) -> SafetyCheck {
             || low == "$low_home/library/application support"
             || low == "$low_home/library/preferences"
             || low == "$low_home/library/containers"
+            || low == "$low_home/library/group containers"
+            || low == "$low_home/library/application scripts"
+            || low == "$low_home/library/launchagents"
+            || low == "$low_home/library/developer"
+            || low == "$low_home/library/developer/xcode"
+            || low == "$low_home/library/developer/coresimulator"
+            || low == "$low_home/library/developer/coresimulator/devices"
             || low == "$low_home/desktop"
             || low == "$low_home/documents"
             || low == "$low_home/downloads"
@@ -147,15 +154,34 @@ pub fn validate_trash_target(path: str, home: str) -> SafetyCheck {
             || low.starts_with("$low_home/library/cookies/")
             || low == "$low_home/library/passwords"
             || low.starts_with("$low_home/library/passwords/")
+            || low == "$low_home/library/mobiledevice/provisioning profiles"
+            || low.starts_with("$low_home/library/mobiledevice/provisioning profiles/")
+            || low == "$low_home/library/developer/xcode/userdata"
+            || low.starts_with("$low_home/library/developer/xcode/userdata/")
         {
             return SafetyCheck {
                 verdict: .BlockedSensitiveData,
-                reason: "Sensitive credentials or keychain directory is protected",
+                reason: "Sensitive credentials, signing profiles, or keychain data is protected",
             }
         }
     }
 
     SafetyCheck { verdict: .Allowed, reason: "Safe to move to Trash" }
+}
+
+/// Returns true if `path` matches or sits inside any user-configured exclusion path (case-insensitive APFS).
+pub fn is_path_excluded(path: str, exclusions: Vec<str>) -> bool {
+    if path.is_empty() || exclusions.is_empty() { return false }
+    let low = ascii_lower(normalize_lexical_path(path))
+    for ex in exclusions {
+        if ex.is_empty() { continue }
+        let low_ex = ascii_lower(normalize_lexical_path(ex))
+        if low_ex.is_empty() || low_ex == "/" { continue }
+        if low == low_ex || low.starts_with("$low_ex/") {
+            return true
+        }
+    }
+    false
 }
 
 /// Validates whether `path` is strictly an entry inside the user's `~/.Trash`.

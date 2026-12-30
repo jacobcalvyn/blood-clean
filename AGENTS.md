@@ -23,11 +23,11 @@ When modifying `native/macos_bridge.m` or UI files, also run `./scripts/bundle_a
 
 - `package.blood` / `package.lock`: Pinned `toolchain: "0.0.26"`, runtime deps (`ui`, `ui.app`, `ui.desktop`, `ui.tokens`, `binfmt`, `motion`), FFI link rules, and test-only `verify` dep.
 - `assets/AppIcon.icns` / `scripts/generate_icon.swift` / `scripts/bundle_app.sh` / `scripts/install_app.sh` / `Makefile`: Native macOS squircle `.icns` asset, reproducible CoreGraphics/SwiftUI icon generator, `.app` bundler (auto-detecting local `Apple Development`, `Developer ID Application` with Hardened Runtime, or ad-hoc `-` signing), and `/Applications` / `~/Applications` installer/uninstaller.
-- `native/macos_bridge.m`: Thin Objective-C/C macOS bridge (`getattrlistbulk` APFS batch tree scanner, `lstat`, Mach/IOKit telemetry, `libproc` processes, Finder Trash, `realpath`-verified `~/.Trash` entry removal).
+- `native/macos_bridge.m`: Thin Objective-C/C macOS bridge (`getattrlistbulk` APFS batch scanner with hard-link dedup, `F_LOG2PHYS_EXT` clone detection, `Security` code-signature App Groups, Mach/IOKit/pressure/swap telemetry, `libproc` processes, `NSStatusItem` menu bar, `SMAppService` Login Items, Finder Trash, `launchctl bootout`, and `realpath`-verified `~/.Trash` entry removal).
 - `src/bridge.blood`: Typed FFI bindings separating thread-safe `shareable extern service MacSys` from main-thread `extern service MacUiSys`.
 - `src/safety.blood`: Case-insensitive APFS path denylist, NUL/traversal checks, symlink parent resolution, and audited Trash wrappers.
 - `src/scanner_fs.blood`: `ScanOpts`, SipHash-keyed `std.SecureMap` helpers, `CachePadded<Atomic<u64>>` scan generation counters, and macOS TCC/CloudStorage classifiers.
-- `src/junk.blood`, `src/space_lens.blood`, `src/clutter.blood`, `src/uninstaller.blood`, `src/performance.blood`, `src/worker.blood`: Parallel `std.tasks` scanner engines and background worker coordination.
+- `src/config.blood`, `src/junk.blood`, `src/space_lens.blood`, `src/clutter.blood`, `src/uninstaller.blood`, `src/performance.blood`, `src/worker.blood`: Saved preferences/exclusions, parallel `std.tasks` scanner engines, APFS clone/hard-link awareness, and background worker coordination.
 - `src/theme.blood`, `src/icons.blood`, `src/ui_state.blood`, `src/ui_*.blood`, `src/main.blood`: Retained-frame GPU UI (`pkg/ui`), Space Lens navigation cache, and `ui.app.Runner` event loop.
 - `src/core_tests.blood` / `src/verify_tests.blood`: Native unit, APFS, `FakeShell` UI, `ui.lint_layout` / `ui.lint_contrast`, `@budget(max_heap_allocs: 0)` warm-frame, and `pkg/verify` property, `ReachTracker`, exhaustive BFS model-checking, fail-first `verify.breaks` mutation, and VM taped fuzz suites.
 

@@ -6,7 +6,7 @@ priv fn worker_thread_loop(
     home: str,
     move mailbox: std.sync.Shared<std.sync.Mutex<WorkerMailbox>>,
     move active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
-) needs { std.sys.Fs, MacSys, std.tasks.Tasks } {
+) needs { std.sys.Fs, std.sys.Process, MacSys, std.tasks.Tasks } {
     defer std.sync.Shared.release_mutex(move mailbox)
     defer std.sync.Shared.release(move active_gen)
 
@@ -429,6 +429,10 @@ priv fn execute_confirmed_action(mut s: AppState) needs { MacSys, MacUiSys } {
                 if !s.apps.apps[idx].leftovers[li].selected { continue }
                 let lp = s.apps.apps[idx].leftovers[li].path.clone()
                 let ls = s.apps.apps[idx].leftovers[li].size_bytes
+                let is_agent = s.apps.apps[idx].leftovers[li].is_launch_agent
+                if !dry && is_agent {
+                    let _ = bootout_user_agent(lp)
+                }
                 let lrec = safe_trash_item(lp, ls, home, dry)
                 if lrec.ok {
                     ok_cnt += 1
@@ -478,6 +482,9 @@ priv fn execute_confirmed_action(mut s: AppState) needs { MacSys, MacUiSys } {
         }
         .TrashLaunchItem => {
             if target_path.is_empty() { return }
+            if !s.dry_run && target_path.ends_with(".plist") {
+                let _ = bootout_user_agent(target_path)
+            }
             let rec = safe_trash_item(target_path, target_size, s.home, s.dry_run)
             let ok = rec.ok
             let msg = rec.message.clone()
@@ -634,7 +641,8 @@ priv fn clean_selected_clutter(mut s: AppState) -> (u64, u64, u64) needs { MacSy
                 kept_copies.push(move cp)
                 continue
             }
-            let rec = safe_trash_item(cp.path, fsz, home, dry)
+            let est_bytes = if cp.share_kind == .Independent { fsz } else { 0 }
+            let rec = safe_trash_item(cp.path, est_bytes, home, dry)
             if rec.ok {
                 trashed.insert(move key, true)
                 ok_cnt = ok_cnt.saturating_add(1)
@@ -648,13 +656,14 @@ priv fn clean_selected_clutter(mut s: AppState) -> (u64, u64, u64) needs { MacSy
             }
         }
         if kept_copies.len() >= 2 {
-            let wasted = fsz.saturating_mul(kept_copies.len() - 1)
-            kept_groups.push(DuplicateGroup {
+            let next_grp = DuplicateGroup {
                 hash_short: move hshort,
                 file_size: fsz,
-                wasted_bytes: wasted,
+                wasted_bytes: 0,
                 copies: move kept_copies,
-            })
+            }
+            next_grp.wasted_bytes = next_grp.recompute_wasted()
+            kept_groups.push(move next_grp)
         }
     }
     s.clutter.duplicate_groups = move kept_groups
@@ -811,8 +820,9 @@ priv fn drain_mailbox(
                 sync_dock_badge(s)
                 notify_smart_care_done(s)
             }
-            .MaintenanceDone { result, disk } => {
+            .MaintenanceDone { result, disk, local_snapshots } => {
                 s.perf.disk = disk
+                s.perf.local_snapshots = move local_snapshots
                 s.banner_is_error = !result.ok
                 s.banner_text = "${result.task_name}: ${result.detail}"
                 s.last_maintenance = .Some(move result)
@@ -823,7 +833,7 @@ priv fn drain_mailbox(
 
 priv fn persist_if_enabled(s: AppState) needs { MacUiSys } {
     if s.persist_config && !s.demo_mode {
-        save_app_config(s.config)
+        save_app_config_and_exclusions(s.config, s.exclusions)
     }
 }
 
@@ -832,7 +842,7 @@ pub fn handle_ui_msg(
     mut s: AppState,
     move msg: Msg,
     mailbox: std.sync.Shared<std.sync.Mutex<WorkerMailbox>>,
-) needs { std.sys.Fs, MacSys, MacUiSys, ui.desktop.Host } {
+) needs { std.sys.Fs, std.sys.Process, MacSys, MacUiSys, ui.desktop.Host } {
     match move msg {
         .SelectTab { tab } => {
             s.tab = tab
@@ -913,10 +923,10 @@ pub fn handle_ui_msg(
         }
         .StartSmartCare => {
             let min_b = large_file_threshold_bytes(s.config)
-            queue_scan(mut s, .SmartCare { large_min_bytes: min_b }, "Starting Smart Care scan…")
+            queue_scan(mut s, .SmartCare { large_min_bytes: min_b, exclusions: s.exclusions.clone() }, "Starting Smart Care scan…")
         }
         .StartJunkScan => {
-            queue_scan(mut s, .SystemJunk, "Scanning caches, logs, and developer files…")
+            queue_scan(mut s, .SystemJunk { exclusions: s.exclusions.clone() }, "Scanning caches, logs, and developer files…")
         }
         .StartSpaceLens { preset } => {
             let target = resolve_space_preset(s.home, preset)
@@ -953,7 +963,7 @@ pub fn handle_ui_msg(
         }
         .StartClutterScan => {
             let min_b = large_file_threshold_bytes(s.config)
-            queue_scan(mut s, .MyClutter { large_min_bytes: min_b }, "Scanning duplicates, large files, and installers…")
+            queue_scan(mut s, .MyClutter { large_min_bytes: min_b, exclusions: s.exclusions.clone() }, "Scanning duplicates, large files, and installers…")
         }
         .StartAppsScan => {
             queue_scan(mut s, .Applications, "Scanning installed apps and ~/Library leftovers…")
@@ -990,7 +1000,8 @@ pub fn handle_ui_msg(
                 let is_safe = s.junk.categories[ci].risk is .Safe
                 let n = s.junk.categories[ci].items.len()
                 for ii in 0..n {
-                    s.junk.categories[ci].items[ii].selected = is_safe
+                    let it = s.junk.categories[ci].items[ii]
+                    s.junk.categories[ci].items[ii].selected = is_safe && !it.is_review_item && !it.is_running_app
                 }
             }
             s.junk.recompute_totals()
@@ -1069,6 +1080,29 @@ pub fn handle_ui_msg(
             if app_idx < s.apps.apps.len() && leftover_idx < s.apps.apps[app_idx].leftovers.len() {
                 let cur = s.apps.apps[app_idx].leftovers[leftover_idx].selected
                 s.apps.apps[app_idx].leftovers[leftover_idx].selected = !cur
+            }
+        }
+        .QuitSelectedApp => {
+            if s.selected_app_idx < s.apps.apps.len() {
+                let idx = s.selected_app_idx
+                let app_name = s.apps.apps[idx].name.clone()
+                let bid = s.apps.apps[idx].bundle_id.clone()
+                if !s.persist_config || s.demo_mode {
+                    s.apps.apps[idx].is_running = false
+                    s.banner_is_error = false
+                    s.banner_text = "Preview: would send a graceful Quit request to $app_name."
+                } else if bid.is_empty() {
+                    s.banner_is_error = true
+                    s.banner_text = "Could not identify $app_name bundle ID to quit it automatically."
+                } else if terminate_app(bid) {
+                    s.apps.apps[idx].is_running = is_app_running(bid)
+                    s.banner_is_error = false
+                    s.banner_text = "Sent Quit request to $app_name. Wait a moment for it to close before uninstalling."
+                } else {
+                    s.apps.apps[idx].is_running = is_app_running(bid)
+                    s.banner_is_error = false
+                    s.banner_text = "$app_name is already closed or requires manual quit."
+                }
             }
         }
         .RevealSelectedApp => {
@@ -1253,6 +1287,37 @@ pub fn handle_ui_msg(
             s.banner_is_error = false
             s.banner_text = "Opened Full Disk Access and the drag-and-drop guide. Drag Blood Clean into the list, then relaunch."
         }
+        .AddExclusionFolder => {
+            let picked = (try ui.desktop.open_files(ui.desktop.OpenFileOptions {
+                title: .Some("Choose folder to exclude from scans"),
+                prompt: .Some("Exclude"),
+                directory: .Some(s.home.clone()),
+                can_choose_files: false,
+                can_choose_directories: true,
+                allows_multiple: false,
+            })).ok() ?? .None
+            if picked is .Some(paths) && !paths.is_empty() {
+                let target = paths[0].clone()
+                if add_exclusion_path(mut s.exclusions, target) {
+                    persist_if_enabled(s)
+                    s.banner_is_error = false
+                    s.banner_text = "Added ${shorten_home(target, s.home)} to scan exclusions."
+                } else {
+                    s.banner_is_error = false
+                    s.banner_text = "${shorten_home(target, s.home)} is already excluded or invalid."
+                }
+            }
+        }
+        .RemoveExclusion { idx } => {
+            if idx < s.exclusions.len() {
+                let removed = s.exclusions[idx].clone()
+                if remove_at_if_present(mut s.exclusions, idx) {
+                    persist_if_enabled(s)
+                    s.banner_is_error = false
+                    s.banner_text = "Removed ${shorten_home(removed, s.home)} from scan exclusions."
+                }
+            }
+        }
         .ClearSpaceCache => {
             let count = s.space_cache.len()
             s.invalidate_space_cache()
@@ -1262,6 +1327,7 @@ pub fn handle_ui_msg(
         .ResetSettings => {
             let defaults = AppConfig {}
             s.config = defaults
+            s.exclusions.clear()
             s.theme_style = defaults.theme_style
             s.dark_mode = defaults.dark_mode
             s.dry_run = defaults.dry_run_default
@@ -1271,7 +1337,7 @@ pub fn handle_ui_msg(
                 sync_menu_bar_from_state(s)
             }
             s.banner_is_error = false
-            s.banner_text = "Settings reset to defaults (Blood Light, Dry Run Mode, 50 MB threshold)."
+            s.banner_text = "Settings and exclusions reset to defaults (Blood Light, Dry Run Mode, 50 MB threshold)."
         }
         .RelaunchApp => {
             if !s.persist_config || s.demo_mode {
@@ -1303,7 +1369,7 @@ pub fn handle_ui_msg(
                     s.tab = .SmartCare
                     activate_app()
                     let min_b = large_file_threshold_bytes(s.config)
-                    queue_scan(mut s, .SmartCare { large_min_bytes: min_b }, "Starting Smart Care scan…")
+                    queue_scan(mut s, .SmartCare { large_min_bytes: min_b, exclusions: s.exclusions.clone() }, "Starting Smart Care scan…")
                 }
                 .OpenSettings => {
                     s.window_visible = true
@@ -1392,6 +1458,7 @@ pub fn main() -> u8 {
 
         let live_mode = !demo_mode && !is_headless
         let loaded_cfg = if live_mode { load_saved_config() } else { AppConfig {} }
+        let loaded_exclusions = if live_mode { load_saved_exclusions() } else { [] }
         let start_style = match style_cli {
             .Some(st) => st
             .None => loaded_cfg.theme_style
@@ -1417,6 +1484,7 @@ pub fn main() -> u8 {
                 theme_style: start_style,
                 dark_mode: start_dark,
                 config: loaded_cfg,
+                exclusions: move loaded_exclusions,
                 persist_config: live_mode,
                 login_item_status: login_status,
                 app_bundle_path: bundle_path,
@@ -1441,8 +1509,8 @@ pub fn main() -> u8 {
             let min_b = large_file_threshold_bytes(state.config)
             match start_tab {
                 .SmartCare => {
-                    state.junk = scan_system_junk(home, fda, active_gen, 0u64)
-                    state.clutter = scan_my_clutter(home, fda, active_gen, 0u64, min_b)
+                    state.junk = scan_system_junk(home, fda, active_gen, 0u64, state.exclusions)
+                    state.clutter = scan_my_clutter(home, fda, active_gen, 0u64, min_b, state.exclusions)
                     state.apps = scan_applications(home, fda, active_gen, 0u64)
                     state.has_junk_scan = true
                     state.has_clutter_scan = true
@@ -1450,7 +1518,7 @@ pub fn main() -> u8 {
                     state.has_smart_care = true
                 }
                 .Cleanup => {
-                    state.junk = scan_system_junk(home, fda, active_gen, 0u64)
+                    state.junk = scan_system_junk(home, fda, active_gen, 0u64, state.exclusions)
                     state.has_junk_scan = true
                 }
                 .SpaceLens => {
@@ -1459,7 +1527,7 @@ pub fn main() -> u8 {
                     state.has_space_scan = true
                 }
                 .MyClutter => {
-                    state.clutter = scan_my_clutter(home, fda, active_gen, 0u64, min_b)
+                    state.clutter = scan_my_clutter(home, fda, active_gen, 0u64, min_b, state.exclusions)
                     state.has_clutter_scan = true
                 }
                 .Applications => {
@@ -1471,7 +1539,7 @@ pub fn main() -> u8 {
             }
         } else if live_mode && state.config.auto_scan_on_launch {
             let min_b = large_file_threshold_bytes(state.config)
-            queue_scan(mut state, .SmartCare { large_min_bytes: min_b }, "Running automatic startup Smart Care scan…")
+            queue_scan(mut state, .SmartCare { large_min_bytes: min_b, exclusions: state.exclusions.clone() }, "Running automatic startup Smart Care scan…")
         }
 
         scope {

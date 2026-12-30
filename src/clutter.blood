@@ -17,6 +17,7 @@ pub struct DuplicateCopy {
     pub mtime_secs: u64
     pub is_original: bool
     pub selected: bool
+    pub share_kind: ShareExtentKind = .Independent
 }
 
 pub struct DuplicateGroup {
@@ -24,6 +25,16 @@ pub struct DuplicateGroup {
     pub file_size: u64
     pub wasted_bytes: u64
     pub copies: Vec<DuplicateCopy> = []
+}
+
+pub fn DuplicateGroup.recompute_wasted(g: DuplicateGroup) -> u64 {
+    let indep_dups: u64 = 0
+    for c in g.copies {
+        if !c.is_original && c.share_kind == .Independent {
+            indep_dups = indep_dups.saturating_add(1)
+        }
+    }
+    g.file_size.saturating_mul(indep_dups)
 }
 
 pub struct ClutterReport {
@@ -65,12 +76,50 @@ pub fn ClutterReport.selected_bytes(r: ClutterReport) -> u64 {
                 let k = ascii_lower(normalize_lexical_path(c.path))
                 if !seen.contains_str(k) {
                     seen.insert(move k, true)
-                    sum = sum.saturating_add(g.file_size)
+                    // APFS clones & hard links share physical extents (deleting 1 copy reclaims 0 bytes).
+                    if c.share_kind == .Independent {
+                        sum = sum.saturating_add(g.file_size)
+                    }
                 }
             }
         }
     }
     sum
+}
+
+pub fn ClutterReport.selected_count(r: ClutterReport) -> u64 {
+    let seen = new_secure_str_set()
+    let count: u64 = 0
+    for f in r.large_files {
+        if f.selected {
+            let k = ascii_lower(normalize_lexical_path(f.path))
+            if !seen.contains_str(k) {
+                seen.insert(move k, true)
+                count = count.saturating_add(1)
+            }
+        }
+    }
+    for f in r.installers {
+        if f.selected {
+            let k = ascii_lower(normalize_lexical_path(f.path))
+            if !seen.contains_str(k) {
+                seen.insert(move k, true)
+                count = count.saturating_add(1)
+            }
+        }
+    }
+    for g in r.duplicate_groups {
+        for c in g.copies {
+            if c.selected {
+                let k = ascii_lower(normalize_lexical_path(c.path))
+                if !seen.contains_str(k) {
+                    seen.insert(move k, true)
+                    count = count.saturating_add(1)
+                }
+            }
+        }
+    }
+    count
 }
 
 priv struct ClutterRootSpec {
@@ -113,6 +162,7 @@ pub fn scan_my_clutter(
     active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
     gen: u64,
     large_min_bytes: u64 = 50_000_000,
+    exclusions: Vec<str> = [],
 ) -> ClutterReport needs { std.sys.Fs, MacSys, std.tasks.Tasks } {
     let t0 = std.perf.now_ns()
     let now_secs = now_epoch_secs()
@@ -167,6 +217,9 @@ pub fn scan_my_clutter(
     let downloads_prefix = "$home/Downloads/"
 
     for f in move all_files {
+        if is_path_excluded(f.path, exclusions) {
+            continue
+        }
         let age_lbl = format_age_days(f.mtime_secs, now_secs)
         let ext_tag = classify_clutter_ext(f.name)
         if f.path.starts_with(downloads_prefix) && is_installer_name(f.name) {
@@ -233,12 +286,13 @@ pub fn scan_my_clutter(
     }
 }
 
-/// Runs exact parallel 2-stage BLAKE3 duplicate detection on a list of files using HashDoS-safe `std.SecureMap` buckets.
+/// Runs exact parallel 2-stage BLAKE3 duplicate detection on a list of files using HashDoS-safe `std.SecureMap` buckets,
+/// then checks physical extents via APFS `F_LOG2PHYS_EXT` so clones and hard links report honest `0 B` wasted.
 pub fn find_duplicates_blake3(
     files: Vec<ScannedFile>,
     active_gen: std.sync.Shared<std.sync.CachePadded<std.sync.Atomic<u64>>>,
     gen: u64,
-) -> Vec<DuplicateGroup> needs { std.sys.Fs, std.tasks.Tasks } {
+) -> Vec<DuplicateGroup> needs { std.sys.Fs, MacSys, std.tasks.Tasks } {
     // Stage 1: Group indices by exact logical byte length.
     let by_size: std.SecureMap<u64, Vec<u64>> = new_secure_map()
     for i in 0..files.len() {
@@ -338,20 +392,33 @@ pub fn find_duplicates_blake3(
             }
         }
 
+        let orig_file = files[idxs[keep_slot]]
         let copies: Vec<DuplicateCopy> = []
+        let indep_dups: u64 = 0
         for s in 0..idxs.len() {
             let f = files[idxs[s]]
             let is_orig = s == keep_slot
+            let sk: ShareExtentKind = if is_orig {
+                .Independent
+            } else if f.file_id != 0 && orig_file.file_id != 0 && f.file_id == orig_file.file_id {
+                .HardLink
+            } else {
+                files_share_extents(orig_file.path, f.path)
+            }
+            if !is_orig && sk == .Independent {
+                indep_dups = indep_dups.saturating_add(1)
+            }
             copies.push(DuplicateCopy {
                 name: f.name.clone(),
                 path: f.path.clone(),
                 mtime_secs: f.mtime_secs,
                 is_original: is_orig,
-                selected: !is_orig,
+                selected: !is_orig && sk == .Independent,
+                share_kind: sk,
             })
         }
 
-        let wasted = file_size.saturating_mul(copies.len() - 1)
+        let wasted = file_size.saturating_mul(indep_dups)
         let short_len = if fk.len() >= 12 { 12 } else { fk.len() }
         let short_v: view str = fk[0..short_len]
         groups.push(DuplicateGroup {
@@ -362,7 +429,10 @@ pub fn find_duplicates_blake3(
         })
     }
 
-    groups.sort_by { a, b => b.wasted_bytes.cmp(a.wasted_bytes) }
+    groups.sort_by { a, b =>
+        let c = b.wasted_bytes.cmp(a.wasted_bytes)
+        if c is .Equal { b.file_size.cmp(a.file_size) } else { c }
+    }
     if groups.len() > 50 { groups.truncate(50) }
     groups
 }

@@ -43,10 +43,20 @@ test "safety guardrails block system, home roots, traversal, and sensitive data"
     assert !validate_trash_target("/Users/alice/Documents", home).is_allowed()
     assert !validate_trash_target("/Users/alice/.Trash", home).is_allowed()
 
-    // Sensitive credentials & toolchains
+    // Sensitive credentials, signing profiles, IDE user data & toolchains
     assert !validate_trash_target("/Users/alice/.ssh/id_ed25519", home).is_allowed()
     assert !validate_trash_target("/Users/alice/Library/Keychains/login.keychain-db", home).is_allowed()
     assert !validate_trash_target("/Users/alice/.blood/credentials.json", home).is_allowed()
+    assert !validate_trash_target("/Users/alice/Library/MobileDevice/Provisioning Profiles/dev.mobileprovision", home).is_allowed()
+    assert !validate_trash_target("/Users/alice/Library/Developer/Xcode/UserData/KeyBindings", home).is_allowed()
+    assert !validate_trash_target("/Users/alice/Library/Group Containers", home).is_allowed()
+    assert !validate_trash_target("/Users/alice/Library/Developer/CoreSimulator/Devices", home).is_allowed()
+
+    // Exclusions case-insensitive APFS boundary checks
+    let ex: Vec<str> = ["/Users/alice/Projects/KeepCache", "/Users/alice/Downloads/Work"]
+    assert is_path_excluded("/Users/alice/Projects/KeepCache", ex)
+    assert is_path_excluded("/Users/alice/PROJECTS/keepcache/sub/file.bin", ex)
+    assert !is_path_excluded("/Users/alice/Projects/KeepCacheOther", ex)
 
     // Traversal & relative paths
     assert !validate_trash_target("relative/path", home).is_allowed()
@@ -149,10 +159,14 @@ test "scan_system_junk excludes dedicated caches from User App Caches and leaves
         let hb_dir = "$fake_home/Library/Caches/Homebrew"
         let chrome_dir = "$fake_home/Library/Caches/Google/Chrome"
         let google_other = "$fake_home/Library/Caches/Google/Updater"
+        let xcode_arch = "$fake_home/Library/Developer/Xcode/Archives"
+        let pw_dir = "$fake_home/Library/Caches/ms-playwright"
         let trash_dir = "$fake_home/.Trash"
         std.sys.Fs.make_dir_all(hb_dir)?
         std.sys.Fs.make_dir_all(chrome_dir)?
         std.sys.Fs.make_dir_all(google_other)?
+        std.sys.Fs.make_dir_all(xcode_arch)?
+        std.sys.Fs.make_dir_all(pw_dir)?
         std.sys.Fs.make_dir_all(trash_dir)?
 
         let big_buf = std.bytes.Bytes.with_capacity(80_000)
@@ -163,21 +177,29 @@ test "scan_system_junk excludes dedicated caches from User App Caches and leaves
         std.sys.Fs.write("$hb_dir/pkg.tar", payload)?
         std.sys.Fs.write("$chrome_dir/cache.bin", payload)?
         std.sys.Fs.write("$google_other/meta.bin", payload)?
+        std.sys.Fs.write("$xcode_arch/Release.xcarchive", payload)?
+        std.sys.Fs.write("$pw_dir/chromium.bin", payload)?
         std.sys.Fs.write("$trash_dir/deleted.txt", payload)?
 
         let active_gen = new_scan_gen(0u64)
         defer std.sync.Shared.release(move active_gen)
 
         let report = scan_system_junk(fake_home, true, active_gen, 0u64)
-        // Category 0 = User App Caches: must contain Google/Updater, never Homebrew or Google/Chrome
+        // Category 0 = User App Caches: must contain Google/Updater, never Homebrew, Playwright, or Google/Chrome
         let user_caches = report.categories[0]
         assert user_caches.items.len() == 1
         assert user_caches.items[0].name == "Google/Updater"
 
-        // Category 3 = Developer Package Caches: must contain Homebrew Downloads
+        // Category 2 = Xcode & Apple Dev Junk: Xcode Archives must stay unchecked (Review-only for dSYM safety)
+        let xcode_cat = report.categories[2]
+        assert xcode_cat.items.len() == 1
+        assert xcode_cat.items[0].name == "Xcode Archives"
+        assert !xcode_cat.items[0].selected
+        assert xcode_cat.items[0].is_review_item
+
+        // Category 3 = Developer & IDE Caches: must contain Homebrew Downloads and Playwright Browsers
         let dev_caches = report.categories[3]
-        assert dev_caches.items.len() == 1
-        assert dev_caches.items[0].name == "Homebrew Downloads"
+        assert dev_caches.items.len() == 2
 
         // Category 4 = Browser Caches: must contain Google Chrome Cache
         let browser_caches = report.categories[4]
@@ -190,10 +212,99 @@ test "scan_system_junk excludes dedicated caches from User App Caches and leaves
         assert !trash_cat.items[0].selected
         assert !report.has_selected_trash_entries()
 
+        // Custom exclusions must hide excluded cache paths completely from scan results
+        let ex_report = scan_system_junk(fake_home, true, active_gen, 0u64, [pw_dir.clone(), google_other.clone()])
+        assert ex_report.categories[0].items.is_empty()
+        assert ex_report.categories[3].items.len() == 1
+
         // Without Full Disk Access, Trash Bins is skipped cleanly without triggering OS prompts.
         let no_fda_report = scan_system_junk(fake_home, false, active_gen, 0u64)
         assert no_fda_report.categories[6].items.is_empty()
         assert no_fda_report.skipped_denied >= 1
+    }
+}
+
+test "APFS hard-link deduplication and clone extent awareness prevent phantom disk savings" {
+    provide { std.sys.Host, std.tasks.PoolTasks, MacSys } {
+        let tmp = std.r#test.TempDir.with_prefix("blood_clean_cow")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+
+        let orig = join_child(dir, "orig.bin")
+        let hlink = join_child(dir, "hardlink.bin")
+        let clone = join_child(dir, "clone.bin")
+        let indep = join_child(dir, "independent.bin")
+
+        let buf = std.bytes.Bytes.with_capacity(65_536)
+        for i in 0..65_536 {
+            buf.push_byte(((i * 13 + 7) % 251).to_u8())
+        }
+        let data = std.bytes.Bytes.into_vec(move buf)
+        std.sys.Fs.write(orig, data)?
+        std.sys.Fs.write(indep, data)?
+
+        // Create a real hard link (`ln`) and a real APFS CoW clone (`cp -c`)
+        let ln_cmd = std.sys.command("/bin/ln")
+        std.sys.arg(mut ln_cmd, orig)
+        std.sys.arg(mut ln_cmd, hlink)
+        let _ = try std.sys.Process.run_status(ln_cmd)
+
+        let cp_cmd = std.sys.command("/bin/cp")
+        std.sys.arg(mut cp_cmd, "-c")
+        std.sys.arg(mut cp_cmd, orig)
+        std.sys.arg(mut cp_cmd, clone)
+        let _ = try std.sys.Process.run_status(cp_cmd)
+
+        // 1. Measure directory with hard link: 2 entries pointing to 1 inode must NOT double-count bytes.
+        let hl_dir = join_child(dir, "hl_only")
+        std.sys.Fs.make_dir_all(hl_dir)?
+        let hl_a = join_child(hl_dir, "a.bin")
+        let hl_b = join_child(hl_dir, "b.bin")
+        std.sys.Fs.write(hl_a, data)?
+        let ln2 = std.sys.command("/bin/ln")
+        std.sys.arg(mut ln2, hl_a)
+        std.sys.arg(mut ln2, hl_b)
+        let _ = try std.sys.Process.run_status(ln2)
+
+        let active_gen = new_scan_gen(0u64)
+        defer std.sync.Shared.release(move active_gen)
+
+        let single_st = lstat_path(hl_a)
+        assert single_st is .Some(_)
+        let single_alloc = match single_st {
+            .Some(s) => s.allocated
+            .None => 0
+        }
+        let m = measure_path_opts(hl_dir, 1000, 4u32, active_gen, 0u64, ScanOpts {})
+        assert m.file_count == 2
+        assert m.logical_bytes == 65_536
+        assert m.allocated_bytes == single_alloc
+
+        // 2. Verify extent classification across independent copy, APFS clone, and hard link.
+        assert files_share_extents(orig, hlink) == .HardLink
+        assert files_share_extents(orig, indep) == .Independent
+        let clone_kind = files_share_extents(orig, clone)
+        assert clone_kind == .ApfsClone
+
+        // 3. Duplicate finder must count wasted space ONLY for the independent copy, leaving clone & hardlink unselected.
+        let files: Vec<ScannedFile> = [
+            ScannedFile { path: orig.clone(), name: "orig.bin", allocated_bytes: single_alloc, logical_bytes: 65_536, mtime_secs: 1000 },
+            ScannedFile { path: hlink.clone(), name: "hardlink.bin", allocated_bytes: single_alloc, logical_bytes: 65_536, mtime_secs: 1500 },
+            ScannedFile { path: clone.clone(), name: "clone.bin", allocated_bytes: single_alloc, logical_bytes: 65_536, mtime_secs: 2000 },
+            ScannedFile { path: indep.clone(), name: "independent.bin", allocated_bytes: single_alloc, logical_bytes: 65_536, mtime_secs: 2500 },
+        ]
+        let groups = find_duplicates_blake3(files, active_gen, 0u64)
+        assert groups.len() == 1
+        assert groups[0].copies.len() == 4
+        assert groups[0].wasted_bytes == 65_536
+        assert groups[0].copies[0].is_original && !groups[0].copies[0].selected
+        assert groups[0].copies[1].share_kind == .HardLink && !groups[0].copies[1].selected
+        assert groups[0].copies[2].share_kind == .ApfsClone && !groups[0].copies[2].selected
+        assert groups[0].copies[3].share_kind == .Independent && groups[0].copies[3].selected
+
+        let cl_rep = ClutterReport { duplicate_groups: move groups }
+        assert cl_rep.selected_bytes() == 65_536
+        assert cl_rep.selected_count() == 1
     }
 }
 
@@ -274,7 +385,7 @@ test "macho universal binary detector identifies arm64 + x86_64 fat slices via b
 }
 
 test "blake3 2-stage duplicate finder groups identical files and keeps oldest original" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, MacSys } {
         let tmp = std.r#test.TempDir.with_prefix("blood_clean_dup")?
         defer std.r#test.TempDir.close_quiet(move tmp)
 
@@ -326,6 +437,7 @@ test "macos native bridge returns live disk and memory metrics" {
         let metrics = get_system_metrics()
         assert metrics.mem_total > 0
         assert metrics.cpu_cores > 0u32
+        assert metrics.mem_pressure_level == 1u32 || metrics.mem_pressure_level == 2u32 || metrics.mem_pressure_level == 4u32
         let procs = list_top_processes(10u32)
         assert !procs.is_empty()
     }
@@ -524,7 +636,7 @@ priv fn send_test_input(
     mut h: TestHarness,
     ev: ui.Input,
     mailbox: std.sync.Shared<std.sync.Mutex<WorkerMailbox>>,
-) needs { std.sys.Fs, MacSys, MacUiSys, ui.desktop.Host } {
+) needs { std.sys.Fs, std.sys.Process, MacSys, MacUiSys, ui.desktop.Host } {
     w.input_with(mut h, ev, draw_harness, on_harness)
     let msgs = std.mem.take(mut h.emitted)
     for m in move msgs {
@@ -634,9 +746,18 @@ test "FakeShell interactions drive tabs, toggles, confirm modal, and ui.desktop.
         send_test_input(mut w, mut h, .Wheel { x: 640.0f32, y: 420.0f32, dy: 900.0f32 }, mailbox)
         let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_harness)
 
-        // Change large file threshold and theme, then reset defaults
+        // Add and remove a custom exclusion folder via Host.Memory
+        ui.desktop.MemoryDesktopCtrl.push_open_reply(.Some(["/Users/alice/Projects/NoClean"]))
+        send_test_input(mut w, mut h, .Activate { id: set_col.child("sec_safety").child("card").child("row_excl").child("hdr").child("add_excl") }, mailbox)
+        assert h.state.exclusions.len() == 1
+        assert h.state.exclusions[0] == "/Users/alice/Projects/NoClean"
+        let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_harness)
+
+        // Change large file threshold and theme, then reset defaults (also clears exclusions)
         send_test_input(mut w, mut h, .Activate { id: set_col.child("sec_safety").child("card").child("row_threshold").child("seg").child("mb_250") }, mailbox)
         assert h.state.config.large_file_min_mb == 250
+        let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_harness)
+        send_test_input(mut w, mut h, .Wheel { x: 640.0f32, y: 420.0f32, dy: 600.0f32 }, mailbox)
         let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_harness)
         send_test_input(mut w, mut h, .Activate { id: set_col.child("sec_appear").child("card").child("row_theme_style").child("seg").child("th_aqua") }, mailbox)
         assert h.state.theme_style == .Aqua
@@ -646,10 +767,11 @@ test "FakeShell interactions drive tabs, toggles, confirm modal, and ui.desktop.
         assert !h.state.dark_mode
         assert h.state.dry_run
         assert h.state.config.large_file_min_mb == 50
+        assert h.state.exclusions.is_empty()
     }
 }
 
-test "AppConfig serialization, parsing, clamping, and background menu bar invariant" {
+test "AppConfig and exclusions serialization, parsing, clamping, and background menu bar invariant" {
     assert normalize_large_file_mb(0) == 50
     assert normalize_large_file_mb(49) == 50
     assert normalize_large_file_mb(100) == 100
@@ -671,6 +793,18 @@ test "AppConfig serialization, parsing, clamping, and background menu bar invari
     assert large_file_threshold_bytes(parsed) == 250_000_000
     assert is_background_menu_bar_active(parsed, false)
     assert !is_background_menu_bar_active(parsed, true)
+
+    // Exclusions lossless round-trip with special characters, deduplication, and root rejection.
+    let ex: Vec<str> = []
+    assert add_exclusion_path(mut ex, "/Users/alice/My Work/a=b|c%20")
+    assert !add_exclusion_path(mut ex, "/users/alice/my work/a=b|c%20")
+    assert !add_exclusion_path(mut ex, "/")
+    assert add_exclusion_path(mut ex, "/Users/alice/Downloads/Keep")
+    let raw_ex = "bc_exclusions=${serialize_exclusions_value(ex)}\n"
+    let parsed_ex = parse_exclusions_from_prefs(raw_ex)
+    assert parsed_ex.len() == 2
+    assert parsed_ex[0] == "/Users/alice/My Work/a=b|c%20"
+    assert parsed_ex[1] == "/Users/alice/Downloads/Keep"
 
     // Corrupted or impossible states must fall back cleanly and never strand the window hidden without menu bar.
     let bad = parse_config("bc_show_menu_bar=0\nbc_keep_running_on_close=1\nbc_large_file_min_mb=notanumber\ngarbage_line\n")
